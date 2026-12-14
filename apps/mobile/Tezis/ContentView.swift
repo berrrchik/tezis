@@ -9,14 +9,20 @@ struct ContentView: View {
     @State private var elapsed: Double?
 
     private let client = APIClient()
-    private let sample = "Пилот агентного пайплайна начинается с baseline: как задача выполняется сейчас, сколько времени занимает и где нужен человек. Затем выбирается golden set из десяти похожих задач с известными дефектами. На пилоте сравниваются precision, recall, время до первого результата и стоимость принятой задачи. Если качество не хуже, а стоимость ниже, пайплайн масштабируют; если нет — дорабатывают или останавливают. Главное — не делать метрику целью: она лишь косвенный показатель."
+    private let samples: [(title: String, text: String)] = [
+        ("Локальные LLM", "Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу."),
+        ("Пайплайн и метрики", "Пилот агентного пайплайна начинается с baseline: как задача выполняется сейчас, сколько времени занимает и где нужен человек. Затем выбирается golden set из десяти похожих задач с известными дефектами. На пилоте сравниваются precision, recall, время до первого результата и стоимость принятой задачи. Если качество не хуже, а стоимость ниже, пайплайн масштабируют; если нет — дорабатывают или останавливают. Главное — не делать метрику целью: она лишь косвенный показатель."),
+        ("RAG и цитаты", "Поиск по документам начинается с нарезки на чанки: слишком крупные теряют точность, слишком мелкие рвут смысл. Затем вопрос и чанки превращаются в векторы, а к результатам добавляется лексический поиск по точным именам. Гибридная выдача объединяет оба списка и отдаёт top-4. Модель отвечает только по найденному контексту, указывает источники и цитаты, а на слабом контексте говорит «не знаю». Проверка цитат и отказ важнее красивого ответа.")
+    ]
 
     var body: some View {
         NavigationStack {
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
                     editor
+                    examples
                     actions
                     if let errorMessage {
                         Text(errorMessage)
@@ -31,10 +37,11 @@ struct ContentView: View {
             }
             .navigationTitle("Тезис")
             .navigationBarTitleDisplayMode(.inline)
+            .tint(Color(red: 0.357, green: 0.247, blue: 0.541))
             .task {
                 server = await client.health()
                 if ProcessInfo.processInfo.arguments.contains("--demo") {
-                    text = sample
+                    text = samples[1].text
                     await submit()
                 }
             }
@@ -81,6 +88,25 @@ struct ContentView: View {
         }
     }
 
+    private var examples: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Примеры").font(.caption).foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(samples.enumerated()), id: \.offset) { _, item in
+                        Button(item.title) {
+                            text = item.text
+                            result = nil
+                            errorMessage = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
     private var actions: some View {
         HStack(spacing: 12) {
             Button {
@@ -96,7 +122,7 @@ struct ContentView: View {
             .disabled(isLoading)
 
             Button("Пример") {
-                text = sample
+                text = samples[1].text
                 result = nil
                 errorMessage = nil
             }

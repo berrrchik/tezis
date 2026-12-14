@@ -5,36 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Тезис — AI-конспект</title>
   <meta name="description" content="Вставьте текст и получите резюме, три тезиса и три действия." />
+  <link rel="stylesheet" href="/src/design.css" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <main class="page">
-    <header class="head">
-      <p class="eyebrow">tezis.example.com</p>
-      <h1>Тезис</h1>
-      <p class="lead">Вставьте текст — получите резюме, три тезиса и три действия.
-        Один запрос, один контракт, веб и телефон.</p>
-    </header>
+    <p class="hint">tezis.example.com</p>
+    <h1>Тезис</h1>
+    <p class="lead">Вставьте текст — получите резюме, три тезиса и три действия.
+      Один запрос, один контракт, веб и телефон.</p>
 
     <section class="card">
-      <div class="field-head">
-        <label for="text">Текст</label>
+      <div class="card-head">
+        <h2>Текст</h2>
         <span id="counter" class="hint">0 / 6000</span>
       </div>
-      <textarea id="text" rows="9" spellcheck="false"
-        placeholder="Вставьте заметку, статью или расшифровку. От 200 до 6000 символов."></textarea>
+      <div class="field">
+        <label class="field-label" for="text">Что законспектировать</label>
+        <textarea id="text" rows="8" spellcheck="false"
+          placeholder="От 200 до 6000 символов"></textarea>
+      </div>
+      <div class="examples">
+        <span class="hint">Примеры:</span>
+        <button type="button" class="btn-sm" data-sample="local">Локальные LLM</button>
+        <button type="button" class="btn-sm" data-sample="pipeline">Пайплайн и метрики</button>
+        <button type="button" class="btn-sm" data-sample="rag">RAG и цитаты</button>
+      </div>
       <div class="actions">
-        <button id="run" type="button">Сделать конспект</button>
-        <button id="sample" type="button" class="ghost">Пример</button>
+        <button id="run" class="btn-primary" type="button">Сделать конспект</button>
         <span id="status" class="hint"></span>
       </div>
-      <p id="error" class="error" hidden></p>
+      <p id="error" class="error-note" hidden></p>
     </section>
 
     <section class="card result" id="result" hidden>
-      <div class="result-head">
+      <div class="card-head">
         <div>
-          <p class="eyebrow">Результат</p>
+          <p class="hint">Результат</p>
           <h2 id="title"></h2>
         </div>
         <div class="chips">
@@ -42,8 +49,8 @@
           <span class="chip" id="cached"></span>
         </div>
       </div>
-      <p id="summary" class="summary"></p>
-      <div class="columns">
+      <p id="summary" class="prose"></p>
+      <div class="result-grid">
         <div>
           <h3>Тезисы</h3>
           <ul id="bullets"></ul>

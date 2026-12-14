@@ -6,7 +6,6 @@ const $ = <T extends HTMLElement>(id: string): T =>
 const text = $<HTMLTextAreaElement>("text");
 const counter = $<HTMLSpanElement>("counter");
 const run = $<HTMLButtonElement>("run");
-const sample = $<HTMLButtonElement>("sample");
 const status = $<HTMLSpanElement>("status");
 const error = $<HTMLParagraphElement>("error");
 const result = $<HTMLElement>("result");
@@ -18,12 +17,21 @@ const model = $<HTMLSpanElement>("model");
 const cached = $<HTMLSpanElement>("cached");
 const health = $<HTMLSpanElement>("health");
 
-const SAMPLE = `Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу.`;
+const SAMPLES: Record<string, string> = {
+  local:
+    "Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу.",
+  pipeline:
+    "Пилот агентного пайплайна начинается с baseline: как задача выполняется сейчас, сколько времени занимает и где нужен человек. Затем выбирается golden set из десяти похожих задач с известными дефектами. На пилоте сравниваются precision, recall, время до первого результата и стоимость принятой задачи. Если качество не хуже, а стоимость ниже, пайплайн масштабируют; если нет — дорабатывают или останавливают. Главное — не делать метрику целью: она лишь косвенный показатель.",
+  rag:
+    "Поиск по документам начинается с нарезки на чанки: слишком крупные теряют точность, слишком мелкие рвут смысл. Затем вопрос и чанки превращаются в векторы, а к результатам добавляется лексический поиск по точным именам. Гибридная выдача объединяет оба списка и отдаёт top-4. Модель отвечает только по найденному контексту, указывает источники и цитаты, а на слабом контексте говорит «не знаю». Проверка цитат и отказ важнее красивого ответа.",
+};
 
 function updateCounter(): void {
   const length = text.value.trim().length;
   counter.textContent = `${length} / ${LIMITS.maxChars}`;
-  counter.style.color = length > 0 && length < LIMITS.minChars ? "var(--danger)" : "";
+  const short = length > 0 && length < LIMITS.minChars;
+  counter.classList.toggle("counter-short", short);
+  text.setAttribute("aria-invalid", short ? "true" : "false");
 }
 
 function showError(message: string): void {
@@ -67,6 +75,7 @@ async function submit(): Promise<void> {
     return;
   }
   run.disabled = true;
+  status.classList.add("loading");
   status.textContent = "Модель читает текст…";
   const started = Date.now();
   try {
@@ -78,8 +87,10 @@ async function submit(): Promise<void> {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     render(data as BriefResponse);
+    status.classList.remove("loading");
     status.textContent = `Готово за ${((Date.now() - started) / 1000).toFixed(1)} с`;
   } catch (problem) {
+    status.classList.remove("loading");
     status.textContent = "";
     showError(problem instanceof Error ? problem.message : "Не удалось получить конспект.");
   } finally {
@@ -101,10 +112,12 @@ function checkHealth(): void {
 }
 
 run.addEventListener("click", submit);
-sample.addEventListener("click", () => {
-  text.value = SAMPLE;
-  updateCounter();
-  text.focus();
+document.querySelectorAll<HTMLButtonElement>("[data-sample]").forEach((button) => {
+  button.addEventListener("click", () => {
+    text.value = SAMPLES[button.dataset.sample || ""] || "";
+    updateCounter();
+    text.focus();
+  });
 });
 text.addEventListener("input", updateCounter);
 text.addEventListener("keydown", (event) => {
