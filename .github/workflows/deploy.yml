@@ -12,28 +12,11 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: SSH key
+      - name: Trigger VPS deploy
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy
           chmod 600 ~/.ssh/deploy
           ssh-keyscan -p "${{ secrets.VPS_PORT }}" "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
-
-      - name: Sync code
-        run: |
-          rsync -az --delete \
-            --exclude '.git' \
-            --exclude '.env.production' \
-            --exclude 'data' \
-            --exclude 'node_modules' \
-            --exclude 'apps/mobile/build' \
-            -e "ssh -i ~/.ssh/deploy -p ${{ secrets.VPS_PORT }}" \
-            ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/srv/tezis/"
-
-      - name: Build and restart
-        run: |
           ssh -i ~/.ssh/deploy -p "${{ secrets.VPS_PORT }}" \
-            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
-            "cd /srv/tezis && sudo -n env IMAGE_TAG=${GITHUB_SHA} docker compose build && sudo -n env IMAGE_TAG=${GITHUB_SHA} docker compose up -d && sleep 3 && curl -fsS http://127.0.0.1:8080/api/health"
+            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}"
