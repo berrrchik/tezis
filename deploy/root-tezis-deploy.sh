@@ -5,7 +5,6 @@ set -euo pipefail
 
 APP_DIR=/srv/tezis
 SERVICE_USER=deploy-tezis
-HEALTH=http://127.0.0.1:8080/api/health
 LOG=/var/log/tezis-deploy.log
 
 exec 9>/run/tezis-deploy.lock
@@ -33,8 +32,12 @@ export IMAGE_TAG="$SHA"
 docker compose build
 docker compose up -d
 
+health_ok() {
+  [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' tezis-app-1 2>/dev/null)" = "healthy" ]
+}
+
 for _ in $(seq 1 30); do
-  if curl -fsS "$HEALTH" >/dev/null 2>&1; then
+  if health_ok; then
     log "OK: $SHA"
     exit 0
   fi
@@ -46,7 +49,8 @@ docker compose ps >>"$LOG" 2>&1 || true
 docker compose logs --tail=80 >>"$LOG" 2>&1 || true
 if [ -n "$PREV" ]; then
   IMAGE_TAG="$PREV" docker compose up -d
-  if curl -fsS "$HEALTH" >/dev/null 2>&1; then
+  sleep 5
+  if health_ok; then
     log "ROLLED BACK: $PREV"
   else
     log "ROLLBACK FAILED"
