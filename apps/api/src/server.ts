@@ -137,6 +137,7 @@ async function callModel(text: string): Promise<CachedBrief> {
         format: { type: "json_schema", name: "tezis_brief", strict: true, schema },
       },
       max_output_tokens: 700,
+      reasoning: { effort: "low" },
       store: false,
     }),
     signal: AbortSignal.timeout(60_000),
@@ -146,8 +147,16 @@ async function callModel(text: string): Promise<CachedBrief> {
     const body = await response.text();
     throw new Error(`Модель вернула ${response.status}: ${body.slice(0, 160)}`);
   }
-  const payload = (await response.json()) as { output_text?: string };
-  const data = extractJson(payload.output_text || "") as Record<string, unknown>;
+  const payload = (await response.json()) as {
+    output_text?: string;
+    output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+  };
+  const raw = payload.output_text || (payload.output ?? [])
+    .flatMap((item) => item.content ?? [])
+    .filter((part) => part.type === "output_text" && typeof part.text === "string")
+    .map((part) => part.text as string)
+    .join("");
+  const data = extractJson(raw) as Record<string, unknown>;
   if (
     typeof data.title !== "string" ||
     typeof data.summary !== "string" ||
