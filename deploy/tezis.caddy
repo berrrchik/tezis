@@ -1,0 +1,7 @@
+tezis.example.com {
+	encode zstd gzip
+	reverse_proxy tezis_app:8080
+	header {
+		-Server
+	}
+}

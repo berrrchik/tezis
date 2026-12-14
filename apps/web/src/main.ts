@@ -1,0 +1,115 @@
+import { LIMITS, type BriefResponse } from "@tezis/contracts";
+
+const $ = <T extends HTMLElement>(id: string): T =>
+  document.getElementById(id) as T;
+
+const text = $<HTMLTextAreaElement>("text");
+const counter = $<HTMLSpanElement>("counter");
+const run = $<HTMLButtonElement>("run");
+const sample = $<HTMLButtonElement>("sample");
+const status = $<HTMLSpanElement>("status");
+const error = $<HTMLParagraphElement>("error");
+const result = $<HTMLElement>("result");
+const title = $<HTMLHeadingElement>("title");
+const summary = $<HTMLParagraphElement>("summary");
+const bullets = $<HTMLUListElement>("bullets");
+const actions = $<HTMLOListElement>("actions");
+const model = $<HTMLSpanElement>("model");
+const cached = $<HTMLSpanElement>("cached");
+const health = $<HTMLSpanElement>("health");
+
+const SAMPLE = `Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу.`;
+
+function updateCounter(): void {
+  const length = text.value.trim().length;
+  counter.textContent = `${length} / ${LIMITS.maxChars}`;
+  counter.style.color = length > 0 && length < LIMITS.minChars ? "var(--danger)" : "";
+}
+
+function showError(message: string): void {
+  error.hidden = false;
+  error.textContent = message;
+}
+
+function clearError(): void {
+  error.hidden = true;
+  error.textContent = "";
+}
+
+function render(data: BriefResponse): void {
+  title.textContent = data.title;
+  summary.textContent = data.summary;
+  bullets.replaceChildren(
+    ...data.bullets.map((line) => {
+      const item = document.createElement("li");
+      item.textContent = line;
+      return item;
+    }),
+  );
+  actions.replaceChildren(
+    ...data.actions.map((line) => {
+      const item = document.createElement("li");
+      item.textContent = line;
+      return item;
+    }),
+  );
+  model.textContent = data.model;
+  cached.textContent = data.cached ? "из кэша" : "новый запрос";
+  result.hidden = false;
+  result.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function submit(): Promise<void> {
+  const value = text.value.trim();
+  clearError();
+  if (value.length < LIMITS.minChars) {
+    showError(`Нужно минимум ${LIMITS.minChars} символов.`);
+    return;
+  }
+  run.disabled = true;
+  status.textContent = "Модель читает текст…";
+  const started = Date.now();
+  try {
+    const response = await fetch("/api/brief", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: value }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    render(data as BriefResponse);
+    status.textContent = `Готово за ${((Date.now() - started) / 1000).toFixed(1)} с`;
+  } catch (problem) {
+    status.textContent = "";
+    showError(problem instanceof Error ? problem.message : "Не удалось получить конспект.");
+  } finally {
+    run.disabled = false;
+  }
+}
+
+function checkHealth(): void {
+  fetch("/api/health")
+    .then((response) => response.json())
+    .then((data) => {
+      health.textContent = data.mock
+        ? "Сервер: mock-режим"
+        : `Сервер: ${data.model}`;
+    })
+    .catch(() => {
+      health.textContent = "Сервер недоступен";
+    });
+}
+
+run.addEventListener("click", submit);
+sample.addEventListener("click", () => {
+  text.value = SAMPLE;
+  updateCounter();
+  text.focus();
+});
+text.addEventListener("input", updateCounter);
+text.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") void submit();
+});
+
+updateCounter();
+checkHealth();

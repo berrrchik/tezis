@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Тезис — AI-конспект</title>
+  <meta name="description" content="Вставьте текст и получите резюме, три тезиса и три действия." />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <main class="page">
+    <header class="head">
+      <p class="eyebrow">tezis.example.com</p>
+      <h1>Тезис</h1>
+      <p class="lead">Вставьте текст — получите резюме, три тезиса и три действия.
+        Один запрос, один контракт, веб и телефон.</p>
+    </header>
+
+    <section class="card">
+      <div class="field-head">
+        <label for="text">Текст</label>
+        <span id="counter" class="hint">0 / 6000</span>
+      </div>
+      <textarea id="text" rows="9" spellcheck="false"
+        placeholder="Вставьте заметку, статью или расшифровку. От 200 до 6000 символов."></textarea>
+      <div class="actions">
+        <button id="run" type="button">Сделать конспект</button>
+        <button id="sample" type="button" class="ghost">Пример</button>
+        <span id="status" class="hint"></span>
+      </div>
+      <p id="error" class="error" hidden></p>
+    </section>
+
+    <section class="card result" id="result" hidden>
+      <div class="result-head">
+        <div>
+          <p class="eyebrow">Результат</p>
+          <h2 id="title"></h2>
+        </div>
+        <div class="chips">
+          <span class="chip" id="model"></span>
+          <span class="chip" id="cached"></span>
+        </div>
+      </div>
+      <p id="summary" class="summary"></p>
+      <div class="columns">
+        <div>
+          <h3>Тезисы</h3>
+          <ul id="bullets"></ul>
+        </div>
+        <div>
+          <h3>Действия</h3>
+          <ol id="actions"></ol>
+        </div>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <span>Один и тот же API используют веб и iOS.</span>
+      <span id="health">Проверка сервера…</span>
+    </footer>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

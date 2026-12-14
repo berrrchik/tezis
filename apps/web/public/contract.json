@@ -1,0 +1,26 @@
+{
+  "name": "Tezis",
+  "version": "1",
+  "description": "AI-конспект: резюме, тезисы и действия из текста",
+  "limits": {
+    "minChars": 200,
+    "maxChars": 6000
+  },
+  "types": {
+    "BriefRequest": {
+      "text": "string"
+    },
+    "BriefResponse": {
+      "id": "string",
+      "title": "string",
+      "summary": "string",
+      "bullets": "string[]",
+      "actions": "string[]",
+      "model": "string",
+      "cached": "boolean"
+    },
+    "ErrorResponse": {
+      "error": "string"
+    }
+  }
+}

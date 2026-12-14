@@ -1,0 +1,37 @@
+services:
+  app:
+    build:
+      context: .
+    image: tezis-app:${IMAGE_TAG:-dev}
+    container_name: tezis-app-1
+    env_file:
+      - .env.production
+    environment:
+      DATA_DIR: /data
+      PORT: "8080"
+    volumes:
+      - tezis_data:/data
+    networks:
+      edge_proxy:
+        aliases:
+          - tezis_app
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  edge_proxy:
+    external: true
+
+volumes:
+  tezis_data:
+    name: tezis_data

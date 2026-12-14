@@ -1,0 +1,19 @@
+{
+  "name": "tezis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @tezis/contracts && npm run build -w @tezis/api && npm run build -w @tezis/web",
+    "test": "npm run test -w @tezis/api",
+    "generate": "node packages/contracts/scripts/generate.mjs",
+    "start": "node apps/api/dist/server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
