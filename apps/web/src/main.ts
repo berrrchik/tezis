@@ -1,4 +1,5 @@
 import { LIMITS, type BriefResponse } from "@tezis/contracts";
+import examples from "./examples.json";
 
 const $ = <T extends HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -19,7 +20,7 @@ const health = $<HTMLSpanElement>("health");
 
 const SAMPLES: Record<string, string> = {
   local:
-    "Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу.",
+    "Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу. Сравнивать модели нужно на одинаковых вопросах.",
   pipeline:
     "Пилот агентного пайплайна начинается с baseline: как задача выполняется сейчас, сколько времени занимает и где нужен человек. Затем выбирается golden set из десяти похожих задач с известными дефектами. На пилоте сравниваются precision, recall, время до первого результата и стоимость принятой задачи. Если качество не хуже, а стоимость ниже, пайплайн масштабируют; если нет — дорабатывают или останавливают. Главное — не делать метрику целью: она лишь косвенный показатель.",
   rag:
@@ -98,6 +99,58 @@ async function submit(): Promise<void> {
   }
 }
 
+function renderExamples(): void {
+  const box = document.getElementById("examples-list");
+  if (!box) return;
+  box.replaceChildren(
+    ...examples.map((item, index) => {
+      const { response } = item;
+      const block = document.createElement("div");
+      block.className = "answer";
+
+      const head = document.createElement("div");
+      head.className = "example-head";
+      const label = document.createElement("b");
+      label.textContent = `Пример ${index + 1} · ${item.label}`;
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      meta.textContent = `${item.input.length} символов · ${response.model} · реальный прогон`;
+      head.append(label, meta);
+
+      const input = document.createElement("p");
+      input.className = "example-input";
+      input.textContent = `«${item.input.slice(0, 150)}…»`;
+
+      const title = document.createElement("p");
+      title.className = "example-title";
+      title.textContent = response.title;
+
+      const summary = document.createElement("p");
+      summary.textContent = `Резюме: ${response.summary}`;
+
+      const bullets = document.createElement("p");
+      bullets.textContent = `Тезисы: ${response.bullets.map((line, i) => `${i + 1}) ${line}`).join(" ")}`;
+
+      const actions = document.createElement("p");
+      actions.textContent = `Действия: ${response.actions.map((line, i) => `${i + 1}) ${line}`).join(" ")}`;
+
+      const fill = document.createElement("button");
+      fill.type = "button";
+      fill.className = "btn-sm";
+      fill.textContent = "Открыть в форме";
+      fill.addEventListener("click", () => {
+        text.value = item.input;
+        updateCounter();
+        text.scrollIntoView({ behavior: "smooth", block: "center" });
+        text.focus();
+      });
+
+      block.append(head, input, title, summary, bullets, actions, fill);
+      return block;
+    }),
+  );
+}
+
 function checkHealth(): void {
   fetch("/api/health")
     .then((response) => response.json())
@@ -125,4 +178,5 @@ text.addEventListener("keydown", (event) => {
 });
 
 updateCounter();
+renderExamples();
 checkHealth();

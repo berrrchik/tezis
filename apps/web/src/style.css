@@ -28,6 +28,26 @@
 .result-grid ol { padding-left: var(--space-5); }
 .result-grid li { margin-bottom: var(--space-2); max-width: var(--measure); }
 
+.example-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.example-head .meta { margin-top: 0; }
+
+.example-input {
+  margin: var(--space-2) 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.example-title { font-weight: var(--weight-semibold); margin-bottom: var(--space-1); }
+.answer p { max-width: var(--measure); }
+.answer .btn-sm { margin-top: var(--space-2); }
+
 .foot {
   display: flex;
   flex-wrap: wrap;
