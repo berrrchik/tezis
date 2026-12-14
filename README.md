@@ -1,5 +1,9 @@
 # Тезис
 
+Прод: <https://tezis.example.com>  
+Репозиторий: <https://github.com/berrrchik/tezis>  
+Runbook: [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md)
+
 AI-конспект текста: резюме, три тезиса и три действия. Одна монорепа, один
 контракт, веб и iOS.
 
