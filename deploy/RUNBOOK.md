@@ -74,9 +74,9 @@ Volume `tezis_data` не удаляется.
 ## Проверка
 
 ```bash
-curl -fsS https://tezis.example.com/api/health
+curl -fsS https://<domain>/api/health
 curl -fsS -X POST -H 'Content-Type: application/json' \
-  -d '{"text":"..."}' https://tezis.example.com/api/brief
+  -d '{"text":"..."}' https://<domain>/api/brief
 ```
 
 ## Ребут

@@ -1,6 +1,6 @@
 # Тезис
 
-Прод: <https://tezis.example.com>  
+Демо-стенд: адрес не публикуется.  
 Репозиторий: <https://github.com/berrrchik/tezis>  
 Runbook: [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md)
 
@@ -64,7 +64,7 @@ POST /api/brief  {"text": "..."}
 ```bash
 ./apps/mobile/build.sh
 # API_BASE=http://127.0.0.1:8080 по умолчанию
-API_BASE=https://tezis.example.com ./apps/mobile/build.sh
+API_BASE=https://your-domain.example ./apps/mobile/build.sh
 ```
 
 Артефакт: `apps/mobile/build/Tezis.app`. Установка в симулятор:

@@ -9,12 +9,21 @@ import {
   validateBriefRequest,
   type BriefResponse,
 } from "@tezis/contracts";
+import {
+  canSpend,
+  consume,
+  normalizeUsage,
+  todayUTC,
+  type Usage,
+} from "./quota.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
 const MOCK = process.env.MOCK_AI === "1";
 const DATA_DIR = resolve(process.env.DATA_DIR || "./data");
 const CACHE_FILE = join(DATA_DIR, "cache.json");
+const USAGE_FILE = join(DATA_DIR, "usage.json");
+const DAILY_LIMIT = Number(process.env.DAILY_PAID_LIMIT || 5);
 const WEB_DIR = resolve(import.meta.dirname, "../../web/dist");
 const MAX_BODY = 64 * 1024;
 const WINDOW_MS = 60_000;
@@ -26,6 +35,8 @@ type Cache = Record<string, { at: number; brief: CachedBrief }>;
 const hits = new Map<string, number[]>();
 let cache: Cache = {};
 let cacheReady = false;
+let usage: Usage = { date: todayUTC(), count: 0 };
+let usageReady = false;
 
 function clientIp(req: IncomingMessage): string {
   const forwarded = req.headers["x-forwarded-for"];
@@ -52,6 +63,28 @@ async function loadCache(): Promise<void> {
   } catch {
     cache = {};
   }
+}
+
+async function loadUsage(): Promise<void> {
+  if (usageReady) return;
+  usageReady = true;
+  try {
+    await mkdir(DATA_DIR, { recursive: true });
+    const raw = JSON.parse(await readFile(USAGE_FILE, "utf8"));
+    usage = normalizeUsage(raw, todayUTC());
+  } catch {
+    usage = { date: todayUTC(), count: 0 };
+  }
+}
+
+async function saveUsage(): Promise<void> {
+  const temporary = `${USAGE_FILE}.tmp`;
+  await writeFile(temporary, JSON.stringify(usage), "utf8");
+  await rename(temporary, USAGE_FILE);
+}
+
+function usageToday(): Usage {
+  return normalizeUsage(usage, todayUTC());
 }
 
 async function saveCache(): Promise<void> {
@@ -221,6 +254,19 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
     json(res, 200, { id: randomUUID(), ...cached.brief, cached: true });
     return;
   }
+  if (!MOCK) {
+    await loadUsage();
+    const current = usageToday();
+    usage = current;
+    if (!canSpend(current, DAILY_LIMIT)) {
+      json(res, 429, {
+        error: `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`,
+      });
+      return;
+    }
+    usage = consume(current);
+    await saveUsage().catch(() => undefined);
+  }
   try {
     const brief = await callModel(text);
     cache[key] = { at: Date.now(), brief };
@@ -269,13 +315,20 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
 const server = createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   if (url.pathname === "/api/health") {
-    json(res, 200, {
-      ok: true,
-      model: MOCK ? "mock" : MODEL,
-      mock: MOCK,
-      limits: LIMITS,
-      uptime: Math.round(process.uptime()),
-    });
+    void (async () => {
+      await loadUsage();
+      const current = usageToday();
+      json(res, 200, {
+        ok: true,
+        model: MOCK ? "mock" : MODEL,
+        mock: MOCK,
+        limits: LIMITS,
+        daily_limit: DAILY_LIMIT,
+        used_today: current.count,
+        remaining_today: MOCK ? null : Math.max(0, DAILY_LIMIT - current.count),
+        uptime: Math.round(process.uptime()),
+      });
+    })();
     return;
   }
   if (url.pathname === "/api/brief") {
