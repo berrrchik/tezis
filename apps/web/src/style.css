@@ -61,3 +61,15 @@
 @media (max-width: 720px) {
   .result-grid { grid-template-columns: 1fr; }
 }
+
+.assistant-samples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+#assistant-log .message-body { max-width: var(--measure); }
+#assistant-pending .answer { margin-top: var(--space-3); }
+#assistant-pending .actions { margin-top: var(--space-2); }

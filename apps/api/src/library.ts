@@ -1,0 +1,202 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+
+const DATA_DIR = process.env.DATA_DIR || "./data";
+const FILE = join(DATA_DIR, "library.json");
+const MOCK = process.env.MOCK_AI === "1";
+
+export type BriefInput = {
+  title: string;
+  summary: string;
+  bullets: string[];
+  actions: string[];
+};
+
+export type BriefRecord = BriefInput & {
+  id: string;
+  source_hash?: string;
+  created_at: string;
+  updated_at: string;
+  vector: number[];
+};
+
+type Store = { briefs: BriefRecord[] };
+let store: Store = { briefs: [] };
+let ready = false;
+
+function content(record: BriefInput): string {
+  return [record.title, record.summary, ...record.bullets, ...record.actions].join("\n");
+}
+
+async function embed(text: string): Promise<number[]> {
+  if (MOCK || !process.env.OPENAI_API_KEY) return [];
+  try {
+    const response = await fetch("https://api.openai.com/v1/embeddings", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      },
+      body: JSON.stringify({ model: "text-embedding-3-small", input: text.slice(0, 6000) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { data?: Array<{ embedding: number[] }> };
+    return data.data?.[0]?.embedding || [];
+  } catch {
+    return [];
+  }
+}
+
+async function load(): Promise<void> {
+  if (ready) return;
+  ready = true;
+  try {
+    await mkdir(DATA_DIR, { recursive: true });
+    store = JSON.parse(await readFile(FILE, "utf8")) as Store;
+    if (!Array.isArray(store.briefs)) store = { briefs: [] };
+  } catch {
+    store = { briefs: [] };
+  }
+}
+
+async function persist(): Promise<void> {
+  const tmp = `${FILE}.tmp`;
+  await writeFile(tmp, JSON.stringify(store, null, 2), "utf8");
+  await rename(tmp, FILE);
+}
+
+export async function ensureBrief(sourceHash: string, brief: BriefInput): Promise<BriefRecord> {
+  await load();
+  const existing = store.briefs.find((item) => item.source_hash === sourceHash);
+  if (existing) return existing;
+  const now = new Date().toISOString();
+  const record: BriefRecord = {
+    ...brief,
+    id: `br_${sourceHash.slice(0, 8)}`,
+    source_hash: sourceHash,
+    created_at: now,
+    updated_at: now,
+    vector: await embed(content(brief)),
+  };
+  store.briefs.push(record);
+  await persist();
+  return record;
+}
+
+export async function createBrief(input: BriefInput): Promise<BriefRecord> {
+  await load();
+  const now = new Date().toISOString();
+  const record: BriefRecord = {
+    ...input,
+    id: `br_${randomUUID().slice(0, 8)}`,
+    created_at: now,
+    updated_at: now,
+    vector: await embed(content(input)),
+  };
+  store.briefs.push(record);
+  await persist();
+  return record;
+}
+
+export async function updateBrief(
+  id: string,
+  patch: { title?: string; summary?: string },
+): Promise<BriefRecord | null> {
+  await load();
+  const record = store.briefs.find((item) => item.id === id);
+  if (!record) return null;
+  if (patch.title !== undefined) record.title = patch.title;
+  if (patch.summary !== undefined) record.summary = patch.summary;
+  record.updated_at = new Date().toISOString();
+  record.vector = await embed(content(record));
+  await persist();
+  return record;
+}
+
+export async function deleteBrief(id: string): Promise<boolean> {
+  await load();
+  const index = store.briefs.findIndex((item) => item.id === id);
+  if (index < 0) return false;
+  store.briefs.splice(index, 1);
+  await persist();
+  return true;
+}
+
+export async function getBrief(id: string): Promise<BriefRecord | null> {
+  await load();
+  return store.briefs.find((item) => item.id === id) || null;
+}
+
+function tokens(text: string): string[] {
+  return (text.toLowerCase().match(/[a-zа-яё0-9_]{3,}/g) || []).filter(
+    (token) => !["что", "как", "про", "для", "или", "это", "все", "всё"].includes(token),
+  );
+}
+
+function cosine(a: number[], b: number[]): number {
+  if (!a.length || a.length !== b.length) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return dot / ((Math.sqrt(na) || 1) * (Math.sqrt(nb) || 1));
+}
+
+export async function searchBriefs(query: string, limit = 3): Promise<BriefRecord[]> {
+  await load();
+  const qTokens = tokens(query);
+  const qVector = await embed(query);
+  const scored = store.briefs.map((record) => {
+    const haystack = content(record).toLowerCase();
+    const hits = qTokens.filter((token) => haystack.includes(token)).length;
+    const lexical = qTokens.length ? hits / qTokens.length : 0;
+    const semantic = cosine(qVector, record.vector);
+    const score = qVector.length ? 0.7 * semantic + 0.3 * lexical : lexical;
+    return { record, score };
+  });
+  return scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, Math.min(5, limit)))
+    .map((item) => item.record);
+}
+
+export async function listBriefs(
+  limit = 10,
+  from?: string,
+  to?: string,
+): Promise<BriefRecord[]> {
+  await load();
+  return store.briefs
+    .filter((item) => (!from || item.created_at >= from) && (!to || item.created_at <= to))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, Math.max(1, Math.min(50, limit)));
+}
+
+export async function countBriefs(query?: string): Promise<number> {
+  await load();
+  if (!query) return store.briefs.length;
+  const qTokens = tokens(query);
+  return store.briefs.filter((record) => {
+    const haystack = content(record).toLowerCase();
+    return qTokens.some((token) => haystack.includes(token));
+  }).length;
+}
+
+export function summaryOf(record: BriefRecord) {
+  return {
+    id: record.id,
+    title: record.title,
+    summary: record.summary,
+    bullets: record.bullets,
+    actions: record.actions,
+    created_at: record.created_at,
+    updated_at: record.updated_at,
+  };
+}

@@ -62,6 +62,36 @@
       </div>
     </section>
 
+    <section class="card" id="assistant-section">
+      <div class="card-head">
+        <div>
+          <h2>Помощник</h2>
+          <p class="hint">Инструменты библиотеки, RAG и подтверждение изменений</p>
+        </div>
+        <span class="badge" id="assistant-badge">готов</span>
+      </div>
+      <div class="chat" id="assistant-log">
+        <p class="hint" id="assistant-empty">Спросите о сохранённых конспектах или попросите изменить.</p>
+      </div>
+      <div class="assistant-samples">
+        <span class="hint">Сценарии:</span>
+        <button type="button" class="btn-sm" data-assistant-sample="Сколько всего конспектов?">Сколько всего</button>
+        <button type="button" class="btn-sm" data-assistant-sample="Покажи конспект missing-123">Ошибка инструмента</button>
+        <button type="button" class="btn-sm" data-assistant-sample="Найди конспект про RAG и переименуй его в RAG и цитаты">Найти и переименовать</button>
+        <button type="button" class="btn-sm" data-assistant-sample="Переименуй конспект">Неполный запрос</button>
+      </div>
+      <div class="field">
+        <label class="field-label" for="assistant-input">Сообщение помощнику</label>
+        <input id="assistant-input" type="text" maxlength="2000" autocomplete="off"
+          placeholder="Например: найди конспект про RAG" />
+      </div>
+      <div class="actions">
+        <button class="btn-primary" type="button" id="assistant-send">Спросить</button>
+        <span class="hint" id="assistant-status"></span>
+      </div>
+      <div id="assistant-pending" hidden></div>
+    </section>
+
     <section class="card" id="examples-section">
       <div class="card-head">
         <div>

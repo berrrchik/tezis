@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var server = "проверка…"
     @State private var elapsed: Double?
     @State private var showExamples = false
+    @State private var showAssistant = false
 
     private let client = APIClient()
 
@@ -41,7 +42,9 @@ struct ContentView: View {
             .tint(Theme.accent(scheme))
             .task {
                 server = await client.health()
-                if ProcessInfo.processInfo.arguments.contains("--demo3") {
+                if ProcessInfo.processInfo.arguments.contains("--assistant") {
+                    showAssistant = true
+                } else if ProcessInfo.processInfo.arguments.contains("--demo3") {
                     showExamples = true
                 } else if ProcessInfo.processInfo.arguments.contains("--demo") {
                     text = SampleData.all[1].text
@@ -49,6 +52,7 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showExamples) { ExamplesView() }
+            .sheet(isPresented: $showAssistant) { AssistantView() }
         }
     }
 
@@ -67,6 +71,13 @@ struct ContentView: View {
             Text("Сервер: \(server)")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted(scheme))
+            Button {
+                showAssistant = true
+            } label: {
+                Text("Помощник: спросить о конспектах →")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.accent(scheme))
+            }
         }
         .padding(.bottom, 8)
     }

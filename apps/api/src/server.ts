@@ -9,20 +9,15 @@ import {
   validateBriefRequest,
   type BriefResponse,
 } from "@tezis/contracts";
-import {
-  canSpend,
-  consume,
-  normalizeUsage,
-  todayUTC,
-  type Usage,
-} from "./quota.js";
+import { consumePaidCall, usageToday } from "./usage.js";
+import { ensureBrief } from "./library.js";
+import { assistantChat, assistantConfirm } from "./assistant.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
 const MOCK = process.env.MOCK_AI === "1";
 const DATA_DIR = resolve(process.env.DATA_DIR || "./data");
 const CACHE_FILE = join(DATA_DIR, "cache.json");
-const USAGE_FILE = join(DATA_DIR, "usage.json");
 const DAILY_LIMIT = Number(process.env.DAILY_PAID_LIMIT || 5);
 const WEB_DIR = resolve(import.meta.dirname, "../../web/dist");
 const MAX_BODY = 64 * 1024;
@@ -35,8 +30,6 @@ type Cache = Record<string, { at: number; brief: CachedBrief }>;
 const hits = new Map<string, number[]>();
 let cache: Cache = {};
 let cacheReady = false;
-let usage: Usage = { date: todayUTC(), count: 0 };
-let usageReady = false;
 
 function clientIp(req: IncomingMessage): string {
   const forwarded = req.headers["x-forwarded-for"];
@@ -63,28 +56,6 @@ async function loadCache(): Promise<void> {
   } catch {
     cache = {};
   }
-}
-
-async function loadUsage(): Promise<void> {
-  if (usageReady) return;
-  usageReady = true;
-  try {
-    await mkdir(DATA_DIR, { recursive: true });
-    const raw = JSON.parse(await readFile(USAGE_FILE, "utf8"));
-    usage = normalizeUsage(raw, todayUTC());
-  } catch {
-    usage = { date: todayUTC(), count: 0 };
-  }
-}
-
-async function saveUsage(): Promise<void> {
-  const temporary = `${USAGE_FILE}.tmp`;
-  await writeFile(temporary, JSON.stringify(usage), "utf8");
-  await rename(temporary, USAGE_FILE);
-}
-
-function usageToday(): Usage {
-  return normalizeUsage(usage, todayUTC());
 }
 
 async function saveCache(): Promise<void> {
@@ -228,6 +199,22 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function handleAssistant(
+  req: IncomingMessage,
+  res: ServerResponse,
+  action: "chat" | "confirm",
+): Promise<void> {
+  try {
+    const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    const result = action === "chat"
+      ? await assistantChat(String(data.message || ""), typeof data.conversation_id === "string" ? data.conversation_id : undefined)
+      : await assistantConfirm(String(data.pending_id || ""), Boolean(data.approve));
+    json(res, 200, result);
+  } catch (error) {
+    json(res, 400, { status: "error", answer: error instanceof Error ? error.message : "Некорректный запрос." });
+  }
+}
+
 async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const ip = clientIp(req);
   if (rateLimited(ip)) {
@@ -251,26 +238,21 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
   const key = hashText(text);
   const cached = cache[key];
   if (cached) {
+    await ensureBrief(key, cached.brief).catch(() => undefined);
     json(res, 200, { id: randomUUID(), ...cached.brief, cached: true });
     return;
   }
-  if (!MOCK) {
-    await loadUsage();
-    const current = usageToday();
-    usage = current;
-    if (!canSpend(current, DAILY_LIMIT)) {
-      json(res, 429, {
-        error: `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`,
-      });
-      return;
-    }
-    usage = consume(current);
-    await saveUsage().catch(() => undefined);
+  if (!MOCK && !(await consumePaidCall(DAILY_LIMIT))) {
+    json(res, 429, {
+      error: `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`,
+    });
+    return;
   }
   try {
     const brief = await callModel(text);
     cache[key] = { at: Date.now(), brief };
     void saveCache().catch(() => undefined);
+    await ensureBrief(key, brief).catch(() => undefined);
     const response: BriefResponse = {
       id: randomUUID(),
       ...brief,
@@ -316,8 +298,7 @@ const server = createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   if (url.pathname === "/api/health") {
     void (async () => {
-      await loadUsage();
-      const current = usageToday();
+      const current = await usageToday();
       json(res, 200, {
         ok: true,
         model: MOCK ? "mock" : MODEL,
@@ -337,6 +318,14 @@ const server = createServer((req, res) => {
       return;
     }
     void handleBrief(req, res);
+    return;
+  }
+  if (url.pathname === "/api/assistant/chat" || url.pathname === "/api/assistant/confirm") {
+    if (req.method !== "POST") {
+      json(res, 405, { error: "Метод не разрешён." });
+      return;
+    }
+    void handleAssistant(req, res, url.pathname.endsWith("chat") ? "chat" : "confirm");
     return;
   }
   if (url.pathname.startsWith("/api/")) {

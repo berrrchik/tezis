@@ -180,3 +180,163 @@ text.addEventListener("keydown", (event) => {
 updateCounter();
 renderExamples();
 checkHealth();
+
+// --- AI-помощник: инструменты, RAG, подтверждение изменений ---
+type ToolCallLog = { name: string; args?: unknown; ok?: boolean; error?: string; preview?: string };
+type AssistantReply = {
+  status: string;
+  answer?: string;
+  conversation_id?: string;
+  tool_calls?: ToolCallLog[];
+  sources?: Array<{ id: string; title: string }>;
+  pending?: { id: string; tool: string; preview: string; expires_in_sec: number };
+};
+
+let conversationId: string | undefined;
+
+const assistantLog = $<HTMLElement>("assistant-log");
+const assistantEmpty = $<HTMLElement>("assistant-empty");
+const assistantInput = $<HTMLInputElement>("assistant-input");
+const assistantSend = $<HTMLButtonElement>("assistant-send");
+const assistantStatus = $<HTMLSpanElement>("assistant-status");
+const assistantPending = $<HTMLElement>("assistant-pending");
+
+function addAssistantMessage(role: "user" | "bot", reply: AssistantReply): HTMLElement {
+  assistantEmpty?.remove();
+  const message = document.createElement("div");
+  message.className = `message ${role === "user" ? "message--user" : "message--bot"}`;
+  const head = document.createElement("div");
+  head.className = "message-head";
+  const who = document.createElement("span");
+  who.textContent = role === "user" ? "Вы" : "Помощник";
+  const badge = document.createElement("span");
+  badge.textContent = reply.status === "confirmation_required" ? "нужно подтверждение"
+    : reply.status === "error" || reply.status === "expired" ? "ошибка"
+    : reply.status === "cancelled" ? "отменено" : "ответ";
+  head.append(who, badge);
+
+  const body = document.createElement("div");
+  body.className = "message-body";
+  body.textContent = reply.answer || "";
+
+  message.append(head, body);
+
+  const calls = reply.tool_calls || [];
+  if (calls.length) {
+    const list = document.createElement("ul");
+    list.className = "memory-list";
+    for (const call of calls) {
+      const item = document.createElement("li");
+      const mark = call.ok === true ? "✓" : call.ok === false ? "✗" : "⏳";
+      item.textContent = `${mark} ${call.name} ${call.args ? JSON.stringify(call.args) : ""}${call.error ? ` — ${call.error}` : ""}`;
+      list.append(item);
+    }
+    message.append(list);
+  }
+
+  const sources = reply.sources || [];
+  if (sources.length) {
+    const box = document.createElement("div");
+    box.className = "message-sources";
+    box.textContent = `Источники: ${sources.map((s) => `${s.id} «${s.title}»`).join("; ")}`;
+    message.append(box);
+  }
+
+  assistantLog.append(message);
+  message.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return message;
+}
+
+function showPending(pending: NonNullable<AssistantReply["pending"]>): void {
+  assistantPending.hidden = false;
+  assistantPending.replaceChildren();
+  const card = document.createElement("div");
+  card.className = "answer";
+  const title = document.createElement("b");
+  title.textContent = `Подтвердите изменение: ${pending.preview}`;
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = `${pending.tool} · действует ${pending.expires_in_sec} с`;
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "actions";
+  const approve = document.createElement("button");
+  approve.type = "button";
+  approve.className = "btn-primary";
+  approve.textContent = "Подтвердить";
+  const decline = document.createElement("button");
+  decline.type = "button";
+  decline.className = "btn-sm";
+  decline.textContent = "Отмена";
+  approve.addEventListener("click", () => void confirmPending(pending.id, true));
+  decline.addEventListener("click", () => void confirmPending(pending.id, false));
+  actionsRow.append(approve, decline);
+  card.append(title, meta, actionsRow);
+  assistantPending.append(card);
+}
+
+async function confirmPending(pendingId: string, approve: boolean): Promise<void> {
+  assistantPending.hidden = true;
+  assistantPending.replaceChildren();
+  assistantStatus.classList.add("loading");
+  assistantStatus.textContent = approve ? "Выполняю подтверждённое действие…" : "Отменяю…";
+  try {
+    const response = await fetch("/api/assistant/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pending_id: pendingId, approve }),
+    });
+    const data = (await response.json()) as AssistantReply;
+    if (!response.ok) throw new Error(data.answer || `HTTP ${response.status}`);
+    addAssistantMessage("bot", data);
+    if (data.status === "confirmation_required" && data.pending) showPending(data.pending);
+  } catch (problem) {
+    addAssistantMessage("bot", { status: "error", answer: problem instanceof Error ? problem.message : "Ошибка подтверждения." });
+  } finally {
+    assistantStatus.classList.remove("loading");
+    assistantStatus.textContent = "";
+  }
+}
+
+async function sendAssistant(messageText?: string): Promise<void> {
+  const value = (messageText ?? assistantInput.value).trim();
+  if (!value) return;
+  if (!messageText) assistantInput.value = "";
+  assistantPending.hidden = true;
+  assistantPending.replaceChildren();
+  addAssistantMessage("user", { status: "answer", answer: value });
+  assistantSend.disabled = true;
+  assistantStatus.classList.add("loading");
+  assistantStatus.textContent = "Помощник выбирает инструмент…";
+  const started = Date.now();
+  try {
+    const response = await fetch("/api/assistant/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: value, conversation_id: conversationId }),
+    });
+    const data = (await response.json()) as AssistantReply;
+    if (!response.ok) throw new Error(data.answer || `HTTP ${response.status}`);
+    if (data.conversation_id) conversationId = data.conversation_id;
+    addAssistantMessage("bot", data);
+    if (data.status === "confirmation_required" && data.pending) showPending(data.pending);
+    assistantStatus.classList.remove("loading");
+    assistantStatus.textContent = `${((Date.now() - started) / 1000).toFixed(1)} с`;
+  } catch (problem) {
+    addAssistantMessage("bot", { status: "error", answer: problem instanceof Error ? problem.message : "Помощник недоступен." });
+    assistantStatus.classList.remove("loading");
+    assistantStatus.textContent = "";
+  } finally {
+    assistantSend.disabled = false;
+  }
+}
+
+assistantSend.addEventListener("click", () => void sendAssistant());
+assistantInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") void sendAssistant();
+});
+document.querySelectorAll<HTMLButtonElement>("[data-assistant-sample]").forEach((button) => {
+  button.addEventListener("click", () => {
+    assistantInput.value = button.dataset.assistantSample || "";
+    assistantInput.focus();
+  });
+});

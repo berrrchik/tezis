@@ -14,7 +14,7 @@ enum APIError: LocalizedError {
 
 struct APIClient {
     let baseURL: URL
-    private let session: URLSession
+    let session: URLSession
 
     init(baseURL: URL? = nil) {
         let configured = Bundle.main.object(forInfoDictionaryKey: "APIBaseURL") as? String

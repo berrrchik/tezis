@@ -8,7 +8,7 @@ AI-конспект текста: резюме, три тезиса и три д
 контракт, веб и iOS.
 
 ```text
-apps/api      Node 24 + TypeScript, /api/brief, статика веба
+apps/api      Node 24 + TypeScript, /api/brief, /api/assistant/*, статика веба
 apps/web      TypeScript + Vite
 apps/mobile   SwiftUI, .app для симулятора
 packages/contracts  contract.json + TS-типы
@@ -53,11 +53,26 @@ npm test
 ```http
 GET  /api/health
 POST /api/brief  {"text": "..."}
+POST /api/assistant/chat     {"message": "...", "conversation_id": "..."}
+POST /api/assistant/confirm  {"pending_id": "...", "approve": true}
 ```
 
 Ответ: `id`, `title`, `summary`, `bullets[3]`, `actions[3]`, `model`,
 `cached`. Ограничения: 200–6000 символов, 5 запросов в минуту на IP,
-кэш по SHA-256 в `/data/cache.json`.
+кэш по SHA-256 в `/data/cache.json`. Каждый конспект сохраняется в
+`/data/library.json` — библиотеку помощника.
+
+## Помощник
+
+AI-помощник внутри сервиса работает с библиотекой через инструменты
+`search_briefs` (RAG: эмбеддинги + лексический поиск), `list_briefs`,
+`count_briefs`, `get_brief`, `create_brief`, `update_brief`, `delete_brief`.
+Модель сама выбирает инструмент и аргументы, бэкенд выполняет вызов и
+возвращает результат модели.
+
+Изменяющие инструменты не выполняются сразу: сервер возвращает preview и
+`pending_id`, пользователь подтверждает или отменяет действие в вебе или iOS.
+Подтверждение живёт 5 минут; отмена и просрочка ничего не меняют.
 
 ## iOS
 
@@ -76,6 +91,8 @@ xcrun simctl launch booted ru.quietdigital.tezis
 ```
 
 `--demo` в аргументах запускает пример и сразу делает запрос.
+Кнопка «Помощник» открывает чат с инструментами, RAG и подтверждением
+изменений; `--assistant --assistant-count` запускает сценарий подсчёта.
 
 ## Деплой
 
