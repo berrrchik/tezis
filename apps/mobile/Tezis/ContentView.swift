@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.colorScheme) private var scheme
     @State private var text = ""
     @State private var result: BriefResponse?
     @State private var errorMessage: String?
@@ -10,29 +11,34 @@ struct ContentView: View {
     @State private var showExamples = false
 
     private let client = APIClient()
+
     var body: some View {
         NavigationStack {
-
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     header
                     editor
-                    examples
-                    actions
                     if let errorMessage {
                         Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(.red)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.danger(scheme))
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.raised(scheme))
                     }
                     if let result {
                         resultView(result)
                     }
                 }
-                .padding(20)
+                .padding(16)
             }
+            .background(Theme.bg(scheme).ignoresSafeArea())
             .navigationTitle("Тезис")
             .navigationBarTitleDisplayMode(.inline)
-            .tint(Color(red: 0.357, green: 0.247, blue: 0.541))
+            .toolbarBackground(Theme.surface(scheme), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .tint(Theme.accent(scheme))
             .task {
                 server = await client.health()
                 if ProcessInfo.processInfo.arguments.contains("--demo3") {
@@ -47,117 +53,152 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("AI-конспект")
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 12, weight: .medium))
                 .textCase(.uppercase)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted(scheme))
+            Text("Тезис")
+                .font(.system(size: 38, weight: .medium))
+                .foregroundStyle(Theme.text(scheme))
             Text("Вставьте текст — получите резюме, три тезиса и три действия.")
-                .font(.title3)
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.secondary(scheme))
             Text("Сервер: \(server)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted(scheme))
         }
+        .padding(.bottom, 8)
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Текст").font(.headline)
+                Text("Текст")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Theme.text(scheme))
                 Spacer()
                 Text("\(text.trimmingCharacters(in: .whitespacesAndNewlines).count) / 6000")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted(scheme))
             }
+            Text("Что законспектировать")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted(scheme))
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("От 200 до 6000 символов")
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.muted(scheme))
                         .padding(.top, 10)
-                        .padding(.leading, 6)
+                        .padding(.leading, 8)
                 }
                 TextEditor(text: $text)
-                    .frame(minHeight: 220)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.text(scheme))
+                    .frame(minHeight: 200)
                     .scrollContentBackground(.hidden)
                     .padding(4)
             }
-            .padding(8)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-        }
-    }
+            .background(Theme.bg(scheme), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border(scheme)))
 
-    private var examples: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Примеры").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Все три →") { showExamples = true }
-                    .font(.caption)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(SampleData.all.enumerated()), id: \.offset) { _, item in
-                        Button(item.title) {
-                            text = item.text
-                            result = nil
-                            errorMessage = nil
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Примеры")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted(scheme))
+                    Spacer()
+                    Button("Все три →") { showExamples = true }
+                        .font(.system(size: 13))
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(SampleData.all.enumerated()), id: \.offset) { _, item in
+                            Button(item.title) {
+                                text = item.text
+                                result = nil
+                                errorMessage = nil
+                            }
+                            .font(.system(size: 14))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
             }
-        }
-    }
 
-    private var actions: some View {
-        HStack(spacing: 12) {
             Button {
                 Task { await submit() }
             } label: {
-                if isLoading {
-                    ProgressView().tint(.white)
-                } else {
+                HStack(spacing: 8) {
+                    if isLoading {
+                        ProgressView().tint(Theme.accentText(scheme))
+                    }
                     Text("Сделать конспект")
+                        .font(.system(size: 16, weight: .medium))
                 }
+                .foregroundStyle(Theme.accentText(scheme))
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(Theme.accent(scheme), in: RoundedRectangle(cornerRadius: 8))
             }
-            .buttonStyle(.borderedProminent)
             .disabled(isLoading)
-
-            Spacer()
+            .opacity(isLoading ? 0.5 : 1)
         }
+        .padding(24)
+        .background(Theme.surface(scheme), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border(scheme)))
     }
 
     private func resultView(_ data: BriefResponse) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Divider()
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(data.model).font(.caption).foregroundStyle(.secondary)
-                Text(data.cached ? "из кэша" : "новый запрос")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Результат")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted(scheme))
                 Spacer()
+                Text(data.model)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted(scheme))
+                Text(data.cached ? "из кэша" : "новый запрос")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted(scheme))
                 if let elapsed {
                     Text(String(format: "%.1f с", elapsed))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted(scheme))
                 }
             }
-            Text(data.title).font(.title2.weight(.semibold))
-            Text(data.summary).font(.body)
+            Text(data.title)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Theme.text(scheme))
+            Text(data.summary)
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.text(scheme))
             VStack(alignment: .leading, spacing: 8) {
-                Text("Тезисы").font(.headline)
+                Text("Тезисы")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text(scheme))
                 ForEach(Array(data.bullets.enumerated()), id: \.offset) { _, line in
                     Text("• \(line)")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.text(scheme))
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
-                Text("Действия").font(.headline)
+                Text("Действия")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text(scheme))
                 ForEach(Array(data.actions.enumerated()), id: \.offset) { index, line in
                     Text("\(index + 1). \(line)")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.text(scheme))
                 }
             }
         }
+        .padding(24)
+        .background(Theme.surface(scheme), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border(scheme)))
     }
 
     private func submit() async {
@@ -178,8 +219,4 @@ struct ContentView: View {
         }
         isLoading = false
     }
-}
-
-#Preview {
-    ContentView()
 }
