@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const URL = "http://127.0.0.1:18081";
+
 const TEXT = (
   "RAG-поиск по документам начинается с нарезки на чанки: слишком крупные теряют " +
   "точность, слишком мелкие рвут смысл. Затем вопрос и чанки превращаются в " +
@@ -14,11 +14,12 @@ const TEXT = (
   "только по найденному контексту, указывает источники и цитаты."
 );
 
-async function start() {
+async function start(port = 18081, env: Record<string, string> = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), "tezis-assistant-"));
+  const url = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ["dist/server.js"], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: "18081", MOCK_AI: "1", DATA_DIR: dataDir },
+    env: { ...process.env, PORT: String(port), MOCK_AI: "1", DATA_DIR: dataDir, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   await new Promise<void>((resolve, reject) => {
@@ -28,16 +29,22 @@ async function start() {
     });
     child.on("exit", (code) => reject(new Error(`exit ${code}`)));
   });
-  return { child, dataDir, close: async () => { child.kill("SIGTERM"); await rm(dataDir, { recursive: true, force: true }); } };
+  return {
+    child,
+    dataDir,
+    url,
+    close: async () => { child.kill("SIGTERM"); await rm(dataDir, { recursive: true, force: true }); },
+  };
 }
 
-async function post(path: string, body: unknown) {
-  const r = await fetch(URL + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function postOn(base: string, path: string, body: unknown) {
+  const r = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return { status: r.status, data: await r.json() };
 }
 
 test("assistant tools, RAG, confirmation and errors", async () => {
   const s = await start();
+  const post = (path: string, body: unknown) => postOn(s.url, path, body);
   try {
     assert.equal((await post("/api/brief", { text: TEXT })).status, 200);
 
@@ -71,7 +78,7 @@ test("assistant tools, RAG, confirmation and errors", async () => {
     const cancelled = await post("/api/assistant/confirm", { pending_id: cancelPending.data.pending.id, approve: false });
     assert.equal(cancelled.data.status, "cancelled");
 
-    const health = await fetch(URL + "/api/health").then((r) => r.json());
+    const health = await fetch(s.url + "/api/health").then((r) => r.json());
     assert.equal(health.daily_limit, 5);
 
     // подтверждение нельзя обойти: прямой вызов мутирующего инструмента без pending
@@ -82,6 +89,22 @@ test("assistant tools, RAG, confirmation and errors", async () => {
     await post("/api/assistant/chat", { message: "Сколько всего конспектов?" });
     const countAgain = await post("/api/assistant/chat", { message: "Сколько всего конспектов?" });
     assert.match(countAgain.data.answer, /1/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("expired confirmation does not change library", async () => {
+  const s = await start(18083, { PENDING_TTL_MS: "80" });
+  try {
+    await postOn(s.url, "/api/brief", { text: TEXT });
+    const rename = await postOn(s.url, "/api/assistant/chat", { message: "Найди конспект про RAG и переименуй его" });
+    assert.equal(rename.data.status, "confirmation_required");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const expired = await postOn(s.url, "/api/assistant/confirm", { pending_id: rename.data.pending.id, approve: true });
+    assert.equal(expired.data.status, "expired");
+    const library = JSON.parse(await readFile(join(s.dataDir, "library.json"), "utf8")) as { briefs: Array<{ title: string }> };
+    assert.match(library.briefs[0].title, /^RAG-поиск/);
   } finally {
     await s.close();
   }
