@@ -67,9 +67,33 @@ async function persist(): Promise<void> {
   await rename(tmp, FILE);
 }
 
+export async function seedFromCache(
+  entries: Array<{ key: string; brief: BriefInput; at?: number }>,
+): Promise<number> {
+  await load();
+  if (store.briefs.length > 0) return 0;
+  let added = 0;
+  for (const entry of entries) {
+    const hash = entry.key.slice(0, 8);
+    if (store.briefs.some((item) => item.id === `br_${hash}`)) continue;
+    const at = new Date(entry.at || Date.now()).toISOString();
+    store.briefs.push({
+      ...entry.brief,
+      id: `br_${hash}`,
+      source_hash: entry.key,
+      created_at: at,
+      updated_at: at,
+      vector: [],
+    });
+    added += 1;
+  }
+  if (added > 0) await persist();
+  return added;
+}
+
 export async function ensureBrief(sourceHash: string, brief: BriefInput): Promise<BriefRecord> {
   await load();
-  const existing = store.briefs.find((item) => item.source_hash === sourceHash);
+  const existing = store.briefs.find((item) => item.source_hash === sourceHash || item.id === `br_${sourceHash.slice(0, 8)}`);
   if (existing) return existing;
   const now = new Date().toISOString();
   const record: BriefRecord = {
@@ -151,7 +175,17 @@ function cosine(a: number[], b: number[]): number {
 export async function searchBriefs(query: string, limit = 3): Promise<BriefRecord[]> {
   await load();
   const qTokens = tokens(query);
+  let embedded = false;
+  if (!MOCK && process.env.OPENAI_API_KEY) {
+    for (const record of store.briefs) {
+      if (!record.vector.length) {
+        record.vector = await embed(content(record));
+        if (record.vector.length) embedded = true;
+      }
+    }
+  }
   const qVector = await embed(query);
+  if (embedded) await persist().catch(() => undefined);
   const scored = store.briefs.map((record) => {
     const haystack = content(record).toLowerCase();
     const hits = qTokens.filter((token) => haystack.includes(token)).length;

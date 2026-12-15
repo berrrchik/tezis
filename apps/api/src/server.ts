@@ -10,7 +10,7 @@ import {
   type BriefResponse,
 } from "@tezis/contracts";
 import { consumePaidCall, usageToday } from "./usage.js";
-import { ensureBrief } from "./library.js";
+import { countBriefs, ensureBrief, seedFromCache } from "./library.js";
 import { assistantChat, assistantConfirm } from "./assistant.js";
 
 const PORT = Number(process.env.PORT || 8080);
@@ -307,6 +307,7 @@ const server = createServer((req, res) => {
         daily_limit: DAILY_LIMIT,
         used_today: current.count,
         remaining_today: MOCK ? null : Math.max(0, DAILY_LIMIT - current.count),
+        library_count: await countBriefs(),
         uptime: Math.round(process.uptime()),
       });
     })();
@@ -335,6 +336,11 @@ const server = createServer((req, res) => {
   void serveStatic(url.pathname, res);
 });
 
+await loadCache();
+const seeded = await seedFromCache(
+  Object.entries(cache).map(([key, value]) => ({ key, brief: value.brief, at: value.at })),
+).catch(() => 0);
+
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`tezis api on :${PORT}, model=${MOCK ? "mock" : MODEL}`);
+  console.log(`tezis api on :${PORT}, model=${MOCK ? "mock" : MODEL}, seeded=${seeded}`);
 });
