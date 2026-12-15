@@ -7,14 +7,9 @@ struct ContentView: View {
     @State private var isLoading = false
     @State private var server = "проверка…"
     @State private var elapsed: Double?
+    @State private var showExamples = false
 
     private let client = APIClient()
-    private let samples: [(title: String, text: String)] = [
-        ("Локальные LLM", "Локальная модель работает на устройстве пользователя и не отправляет данные внешнему провайдеру. Память считается как число параметров, умноженное на размер числа: FP16 — два байта, INT8 — один байт, INT4 — примерно половина байта. Квантование уменьшает память, но может терять точность. Контекст тоже занимает память: чем длиннее промпт, тем больше нужно места под KV-кэш и тем медленнее обработка. Для проверки гипотез нужен одинаковый набор вопросов, одинаковая температура и несколько повторов. Нельзя сравнивать модели по одному удачному ответу. Сравнивать модели нужно на одинаковых вопросах."),
-        ("Пайплайн", "Пилот агентного пайплайна начинается с baseline: как задача выполняется сейчас, сколько времени занимает и где нужен человек. Затем выбирается golden set из десяти похожих задач с известными дефектами. На пилоте сравниваются precision, recall, время до первого результата и стоимость принятой задачи. Если качество не хуже, а стоимость ниже, пайплайн масштабируют; если нет — дорабатывают или останавливают. Главное — не делать метрику целью: она лишь косвенный показатель."),
-        ("RAG", "Поиск по документам начинается с нарезки на чанки: слишком крупные теряют точность, слишком мелкие рвут смысл. Затем вопрос и чанки превращаются в векторы, а к результатам добавляется лексический поиск по точным именам. Гибридная выдача объединяет оба списка и отдаёт top-4. Модель отвечает только по найденному контексту, указывает источники и цитаты, а на слабом контексте говорит «не знаю». Проверка цитат и отказ важнее красивого ответа.")
-    ]
-
     var body: some View {
         NavigationStack {
 
@@ -40,11 +35,14 @@ struct ContentView: View {
             .tint(Color(red: 0.357, green: 0.247, blue: 0.541))
             .task {
                 server = await client.health()
-                if ProcessInfo.processInfo.arguments.contains("--demo") {
-                    text = samples[1].text
+                if ProcessInfo.processInfo.arguments.contains("--demo3") {
+                    showExamples = true
+                } else if ProcessInfo.processInfo.arguments.contains("--demo") {
+                    text = SampleData.all[1].text
                     await submit()
                 }
             }
+            .sheet(isPresented: $showExamples) { ExamplesView() }
         }
     }
 
@@ -90,10 +88,15 @@ struct ContentView: View {
 
     private var examples: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Примеры").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Примеры").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Все три →") { showExamples = true }
+                    .font(.caption)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(Array(samples.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(SampleData.all.enumerated()), id: \.offset) { _, item in
                         Button(item.title) {
                             text = item.text
                             result = nil
