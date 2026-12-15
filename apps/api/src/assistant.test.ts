@@ -63,7 +63,7 @@ test("assistant tools, RAG, confirmation and errors", async () => {
 
     const confirmed = await post("/api/assistant/confirm", { pending_id: rename.data.pending.id, approve: true });
     assert.equal(confirmed.data.status, "answer");
-    assert.match(confirmed.data.answer, /RAG и цитаты/);
+    assert.match(confirmed.data.answer, /Гибридный поиск/);
     assert.equal((await post("/api/assistant/confirm", { pending_id: rename.data.pending.id, approve: true })).data.status, "error");
 
     const cancelPending = await post("/api/assistant/chat", { message: "Найди конспект про RAG и переименуй его" });
