@@ -103,7 +103,7 @@ function mockTurn(input: Item[]) {
     if (name === "search_briefs") {
       const items = Array.isArray(output.items) ? (output.items as Array<Record<string, unknown>>) : [];
       if (message.includes("переимен") && items.length) {
-        return mockCall("update_brief", { id: String(items[0].id), title: "RAG и цитаты" }, input.length);
+        return mockCall("update_brief", { id: String(items[0].id), title: "Гибридный поиск" }, input.length);
       }
       if (!items.length) return { kind: "text" as const, text: "Ничего не нашёл по этому запросу." };
       return {
