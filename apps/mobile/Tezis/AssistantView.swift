@@ -79,6 +79,7 @@ struct AssistantView: View {
             }
             .task {
                 if ProcessInfo.processInfo.arguments.contains("--assistant-count") {
+                    try? await Task.sleep(nanoseconds: 900_000_000)
                     await send("Сколько всего конспектов?")
                 }
             }
