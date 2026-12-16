@@ -110,6 +110,16 @@ const dailyErrorsGauge = new Gauge({
   help: "Ошибочные запросы за текущие сутки UTC",
   registers: [register],
 });
+const recentRequestsGauge = new Gauge({
+  name: "tezis_recent_requests",
+  help: "Запросы за последние 2 минуты",
+  registers: [register],
+});
+const recentErrorsGauge = new Gauge({
+  name: "tezis_recent_errors",
+  help: "Ошибочные запросы за последние 2 минуты",
+  registers: [register],
+});
 
 export const PRICING_SOURCE =
   "OpenAI API pricing, проверено 2026-12-16: gpt-6-luna вход $0.10/1M, " +
@@ -224,6 +234,20 @@ function syncDailyGauges(): void {
   dailyErrorsGauge.set(daily.errors);
 }
 
+function refreshRecentGauges(): void {
+  const since = Date.now() - 120_000;
+  let requests = 0;
+  let errors = 0;
+  for (const record of records) {
+    if (record.kind === "embedding") continue;
+    if (Date.parse(record.ts) < since) continue;
+    requests += 1;
+    if (record.status === "error") errors += 1;
+  }
+  recentRequestsGauge.set(requests);
+  recentErrorsGauge.set(errors);
+}
+
 function rebuildDaily(): void {
   const date = today();
   daily = { date, cost_usd: 0, requests: 0, errors: 0, tokens: 0 };
@@ -257,6 +281,7 @@ async function loadMetrics(): Promise<void> {
   }
   rebuildDaily();
   syncDailyGauges();
+  refreshRecentGauges();
 }
 
 export async function initMetrics(): Promise<void> {
@@ -385,6 +410,7 @@ export class RequestTracker {
     records.push(record);
     const trimmed = records.length > MAX_RECORDS;
     if (trimmed) records = records.slice(-KEEP_RECORDS);
+    refreshRecentGauges();
     await enqueuePersist(record, trimmed);
     return record;
   }
@@ -471,6 +497,7 @@ export async function getDailyTotals(): Promise<{
 export async function renderMetrics(): Promise<{ contentType: string; body: string }> {
   await initMetrics();
   syncDailyGauges();
+  refreshRecentGauges();
   return { contentType: register.contentType, body: await register.metrics() };
 }
 

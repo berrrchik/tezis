@@ -2,7 +2,7 @@ groups:
   - name: tezis
     rules:
       - alert: TezisErrorSpike
-        expr: clamp_min(sum(tezis_requests_total{status="error"}) - (sum(tezis_requests_total{status="error"} offset 2m) or vector(0)), 0) >= 3
+        expr: tezis_recent_errors >= 3
         for: 0s
         labels:
           severity: warning

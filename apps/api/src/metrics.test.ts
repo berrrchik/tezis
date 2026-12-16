@@ -64,6 +64,13 @@ test("tracker writes journal, prometheus metrics and daily totals", async () => 
     assert.equal(totals.requests, 1);
     assert.equal(totals.errors, 0);
     assert.ok(totals.cost_usd > 0);
+
+    const bad = await metrics.startRequest("/api/bad", "brief");
+    bad.addModelCall({ model: "gpt-6-luna", usage: metrics.zeroUsage(), durationMs: 1, status: "error", error: "test" });
+    await bad.finish("error", { httpStatus: 502, error: "test" });
+    const afterError = (await metrics.renderMetrics()).body;
+    assert.match(afterError, /tezis_recent_errors 1/);
+    assert.match(afterError, /tezis_recent_requests 2/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
