@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { postOpenAI } from "./model-http.js";
+import { recordEmbeddingCall } from "./metrics.js";
 
 const DATA_DIR = process.env.DATA_DIR || "./data";
 const FILE = join(DATA_DIR, "library.json");
@@ -31,22 +33,28 @@ function content(record: BriefInput): string {
 
 async function embed(text: string): Promise<number[]> {
   if (MOCK || !process.env.OPENAI_API_KEY) return [];
-  try {
-    const response = await fetch("https://api.openai.com/v1/embeddings", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-      },
-      body: JSON.stringify({ model: "text-embedding-3-small", input: text.slice(0, 6000) }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) return [];
-    const data = (await response.json()) as { data?: Array<{ embedding: number[] }> };
-    return data.data?.[0]?.embedding || [];
-  } catch {
+  const result = await postOpenAI(
+    "/embeddings",
+    { model: "text-embedding-3-small", input: text.slice(0, 6000) },
+    30_000,
+  );
+  if (!result.ok) {
+    await recordEmbeddingCall({
+      durationMs: result.durationMs,
+      status: "error",
+      retries: result.retries,
+      error: result.error,
+    }).catch(() => undefined);
     return [];
   }
+  const data = result.data as { data?: Array<{ embedding: number[] }>; usage?: unknown };
+  await recordEmbeddingCall({
+    usage: data.usage,
+    durationMs: result.durationMs,
+    status: "ok",
+    retries: result.retries,
+  }).catch(() => undefined);
+  return data.data?.[0]?.embedding || [];
 }
 
 async function load(): Promise<void> {

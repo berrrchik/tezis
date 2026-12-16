@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
@@ -12,6 +12,11 @@ import {
 import { consumePaidCall, usageToday } from "./usage.js";
 import { countBriefs, ensureBrief, seedFromCache } from "./library.js";
 import { assistantChat, assistantConfirm } from "./assistant.js";
+import { postOpenAI } from "./model-http.js";
+import { initMetrics, startRequest, renderMetrics, getRequests, zeroUsage, type RequestTracker } from "./metrics.js";
+import { opsAsk } from "./ops/agent.js";
+import { buildSummary } from "./ops/summary.js";
+import { initOpsState, listOpsFeed, sendOpsReport, startOpsScheduler } from "./ops/service.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
@@ -107,10 +112,16 @@ function extractJson(text: string): unknown {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-async function callModel(text: string): Promise<CachedBrief> {
-  if (MOCK) return mockBrief(text);
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new Error("Модель не настроена: нет OPENAI_API_KEY.");
+async function callModel(text: string, tracker: RequestTracker): Promise<CachedBrief> {
+  if (MOCK) {
+    tracker.addModelCall({ model: "mock", usage: zeroUsage(), durationMs: 0, status: "ok" });
+    return mockBrief(text);
+  }
+  if (!process.env.OPENAI_API_KEY) {
+    const error = "Модель не настроена: нет OPENAI_API_KEY.";
+    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
+    throw new Error(error);
+  }
 
   const schema = {
     type: "object",
@@ -124,13 +135,9 @@ async function callModel(text: string): Promise<CachedBrief> {
     required: ["title", "summary", "bullets", "actions"],
   };
 
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
+  const result = await postOpenAI(
+    "/responses",
+    {
       model: MODEL,
       instructions:
         "Ты редактор. Верни только JSON: title, summary, bullets (ровно 3), " +
@@ -143,18 +150,32 @@ async function callModel(text: string): Promise<CachedBrief> {
       max_output_tokens: 700,
       reasoning: { effort: "low" },
       store: false,
-    }),
-    signal: AbortSignal.timeout(60_000),
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Модель вернула ${response.status}: ${body.slice(0, 160)}`);
+    },
+    60_000,
+  );
+  if (!result.ok) {
+    tracker.addModelCall({
+      model: MODEL,
+      usage: zeroUsage(),
+      durationMs: result.durationMs,
+      status: "error",
+      retries: result.retries,
+      error: result.error,
+    });
+    throw new Error(result.error);
   }
-  const payload = (await response.json()) as {
+  const payload = result.data as {
     output_text?: string;
     output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+    usage?: unknown;
   };
+  tracker.addModelCall({
+    model: MODEL,
+    usage: payload.usage,
+    durationMs: result.durationMs,
+    status: "ok",
+    retries: result.retries,
+  });
   const raw = payload.output_text || (payload.output ?? [])
     .flatMap((item) => item.content ?? [])
     .filter((part) => part.type === "output_text" && typeof part.text === "string")
@@ -204,14 +225,29 @@ async function handleAssistant(
   res: ServerResponse,
   action: "chat" | "confirm",
 ): Promise<void> {
+  const tracker = await startRequest(
+    action === "chat" ? "/api/assistant/chat" : "/api/assistant/confirm",
+    "assistant",
+  );
   try {
     const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
     const result = action === "chat"
-      ? await assistantChat(String(data.message || ""), typeof data.conversation_id === "string" ? data.conversation_id : undefined)
-      : await assistantConfirm(String(data.pending_id || ""), Boolean(data.approve));
+      ? await assistantChat(
+          String(data.message || ""),
+          typeof data.conversation_id === "string" ? data.conversation_id : undefined,
+          tracker,
+        )
+      : await assistantConfirm(String(data.pending_id || ""), Boolean(data.approve), tracker);
+    const status = result.status === "error" ? "error" : "ok";
+    await tracker.finish(status, {
+      httpStatus: 200,
+      ...(status === "error" ? { error: String((result as { answer?: string }).answer || "assistant error") } : {}),
+    });
     json(res, 200, result);
   } catch (error) {
-    json(res, 400, { status: "error", answer: error instanceof Error ? error.message : "Некорректный запрос." });
+    const message = error instanceof Error ? error.message : "Некорректный запрос.";
+    await tracker.finish("error", { httpStatus: 400, error: message });
+    json(res, 400, { status: "error", answer: message });
   }
 }
 
@@ -234,22 +270,25 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
     return;
   }
   const { text } = checked.value;
+  const tracker = await startRequest("/api/brief", "brief");
   await loadCache();
   const key = hashText(text);
   const cached = cache[key];
   if (cached) {
     await ensureBrief(key, cached.brief).catch(() => undefined);
-    json(res, 200, { id: randomUUID(), ...cached.brief, cached: true });
+    const response: BriefResponse = { id: randomUUID(), ...cached.brief, cached: true };
+    await tracker.finish("ok", { httpStatus: 200, cached: true });
+    json(res, 200, response);
     return;
   }
   if (!MOCK && !(await consumePaidCall(DAILY_LIMIT))) {
-    json(res, 429, {
-      error: `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`,
-    });
+    const error = `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`;
+    await tracker.finish("error", { httpStatus: 429, error });
+    json(res, 429, { error });
     return;
   }
   try {
-    const brief = await callModel(text);
+    const brief = await callModel(text, tracker);
     cache[key] = { at: Date.now(), brief };
     void saveCache().catch(() => undefined);
     await ensureBrief(key, brief).catch(() => undefined);
@@ -259,10 +298,106 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
       cached: false,
     };
     if (!isBriefResponse(response)) throw new Error("Ответ не прошёл проверку.");
+    await tracker.finish("ok", { httpStatus: 200 });
     json(res, 200, response);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Неизвестная ошибка.";
+    await tracker.finish("error", { httpStatus: 502, error: message });
     json(res, 502, { error: message });
+  }
+}
+
+function sameToken(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function opsAuthorized(req: IncomingMessage): boolean {
+  const expected = process.env.OPS_TOKEN;
+  if (!expected) return true;
+  const given = req.headers["x-ops-token"];
+  return typeof given === "string" && sameToken(given, expected);
+}
+
+async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  if (!opsAuthorized(req)) {
+    json(res, 401, { error: "Нужен токен наблюдателя." });
+    return;
+  }
+  const path = url.pathname;
+  try {
+    if (path === "/api/ops/summary") {
+      if (req.method !== "GET") {
+        json(res, 405, { error: "Метод не разрешён." });
+        return;
+      }
+      const minutes = Number(url.searchParams.get("minutes") || 60);
+      json(res, 200, await buildSummary(minutes));
+      return;
+    }
+    if (path === "/api/ops/reports") {
+      if (req.method !== "GET") {
+        json(res, 405, { error: "Метод не разрешён." });
+        return;
+      }
+      const limit = Number(url.searchParams.get("limit") || 20);
+      json(res, 200, { items: await listOpsFeed(limit) });
+      return;
+    }
+    if (path === "/api/ops/requests") {
+      if (req.method !== "GET") {
+        json(res, 405, { error: "Метод не разрешён." });
+        return;
+      }
+      const sortRaw = url.searchParams.get("sort");
+      const sort = sortRaw === "cost" || sortRaw === "duration" ? sortRaw : "recent";
+      const rows = await getRequests({
+        minutes: Number(url.searchParams.get("minutes") || 60),
+        limit: Number(url.searchParams.get("limit") || 10),
+        sort,
+        onlyErrors: url.searchParams.get("only_errors") === "1",
+        includeEmbeddings: url.searchParams.get("include_embeddings") === "1",
+      });
+      json(res, 200, { items: rows });
+      return;
+    }
+    if (path === "/api/ops/ask") {
+      if (req.method !== "POST") {
+        json(res, 405, { error: "Метод не разрешён." });
+        return;
+      }
+      const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      const tracker = await startRequest("/api/ops/ask", "ops");
+      const result = await opsAsk(String(data.question || ""), tracker);
+      const status = result.status === "error" ? "error" : "ok";
+      await tracker.finish(status, {
+        httpStatus: 200,
+        ...(status === "error" ? { error: result.answer } : {}),
+      });
+      json(res, 200, {
+        ...result,
+        usage: {
+          calls: tracker.calls,
+          tokens: tracker.tokens,
+          cost_usd: tracker.cost_usd,
+          retries: tracker.retries,
+        },
+      });
+      return;
+    }
+    if (path === "/api/ops/report/send") {
+      if (req.method !== "POST") {
+        json(res, 405, { error: "Метод не разрешён." });
+        return;
+      }
+      const out = await sendOpsReport("manual");
+      json(res, 200, { report: out.report });
+      return;
+    }
+    json(res, 404, { error: "Метод API не найден." });
+  } catch (error) {
+    json(res, 400, { error: error instanceof Error ? error.message : "Некорректный запрос." });
   }
 }
 
@@ -296,6 +431,26 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
 
 const server = createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  if (url.pathname === "/metrics") {
+    if (req.method !== "GET") {
+      json(res, 405, { error: "Метод не разрешён." });
+      return;
+    }
+    void renderMetrics()
+      .then((rendered) => {
+        res.writeHead(200, {
+          "Content-Type": rendered.contentType,
+          "Cache-Control": "no-store",
+        });
+        res.end(rendered.body);
+      })
+      .catch(() => json(res, 500, { error: "Метрики недоступны." }));
+    return;
+  }
+  if (url.pathname.startsWith("/api/ops/")) {
+    void handleOps(req, res, url);
+    return;
+  }
   if (url.pathname === "/api/health") {
     void (async () => {
       const current = await usageToday();
@@ -340,6 +495,9 @@ await loadCache();
 const seeded = await seedFromCache(
   Object.entries(cache).map(([key, value]) => ({ key, brief: value.brief, at: value.at })),
 ).catch(() => 0);
+await initMetrics();
+await initOpsState();
+startOpsScheduler();
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`tezis api on :${PORT}, model=${MOCK ? "mock" : MODEL}, seeded=${seeded}`);

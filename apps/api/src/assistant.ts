@@ -3,6 +3,8 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { TOOL_DEFS, MUTATING, executeTool, previewTool } from "./tools.js";
 import { consumePaidCall } from "./usage.js";
+import { postOpenAI } from "./model-http.js";
+import { RequestTracker, zeroUsage } from "./metrics.js";
 
 const DATA_DIR = process.env.DATA_DIR || "./data";
 const FILE = join(DATA_DIR, "assistant.json");
@@ -139,17 +141,26 @@ function mockTurn(input: Item[]) {
   return { kind: "text" as const, text: "Уточните, пожалуйста, что найти или изменить в библиотеке конспектов." };
 }
 
-async function modelTurn(input: Item[]) {
-  if (MOCK) return mockTurn(input);
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new Error("Модель не настроена: нет OPENAI_API_KEY.");
-  if (!(await consumePaidCall(DAILY_LIMIT))) {
-    throw new Error(`Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки.`);
+async function modelTurn(input: Item[], tracker: RequestTracker) {
+  if (MOCK) {
+    const started = Date.now();
+    const turn = mockTurn(input);
+    tracker.addModelCall({ model: "mock", usage: zeroUsage(), durationMs: Date.now() - started, status: "ok" });
+    return turn;
   }
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+  if (!process.env.OPENAI_API_KEY) {
+    const error = "Модель не настроена: нет OPENAI_API_KEY.";
+    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
+    throw new Error(error);
+  }
+  if (!(await consumePaidCall(DAILY_LIMIT))) {
+    const error = `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки.`;
+    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
+    throw new Error(error);
+  }
+  const result = await postOpenAI(
+    "/responses",
+    {
       model: MODEL,
       instructions: INSTRUCTIONS,
       input,
@@ -158,19 +169,34 @@ async function modelTurn(input: Item[]) {
       reasoning: { effort: "low" },
       max_output_tokens: 700,
       store: false,
-    }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Модель вернула ${response.status}: ${body.slice(0, 160)}`);
+    },
+    60_000,
+  );
+  if (!result.ok) {
+    tracker.addModelCall({
+      model: MODEL,
+      usage: zeroUsage(),
+      durationMs: result.durationMs,
+      status: "error",
+      retries: result.retries,
+      error: result.error,
+    });
+    throw new Error(result.error);
   }
-  const payload = (await response.json()) as {
+  const payload = result.data as {
     output?: Array<Record<string, unknown>>;
     output_text?: string;
+    usage?: unknown;
   };
   const output = Array.isArray(payload.output) ? payload.output : [];
   const call = output.find((item) => item.type === "function_call");
+  tracker.addModelCall({
+    model: MODEL,
+    usage: payload.usage,
+    durationMs: result.durationMs,
+    status: "ok",
+    retries: result.retries,
+  });
   if (call) {
     let args: Record<string, unknown> = {};
     try {
@@ -219,11 +245,12 @@ async function runLoop(
   conversationId: string,
   toolCalls: ToolCallLog[],
   sources: Array<{ id: string; title: string }>,
+  tracker: RequestTracker,
 ) {
   for (let step = 0; step < MAX_STEPS; step += 1) {
     let turn;
     try {
-      turn = await modelTurn(input);
+      turn = await modelTurn(input, tracker);
     } catch (error) {
       return {
         conversation_id: conversationId,
@@ -244,6 +271,7 @@ async function runLoop(
       const pendingId = randomUUID();
       const preview = previewTool(turn.name, turn.args);
       toolCalls.push({ name: turn.name, args: turn.args, preview });
+      tracker.addToolCall(turn.name, "pending");
       const pending: Pending = {
         id: pendingId,
         conversation_id: conversationId,
@@ -270,6 +298,7 @@ async function runLoop(
     const result = await executeTool(turn.name, turn.args);
     input.push({ type: "function_call_output", call_id: turn.call_id, output: JSON.stringify(result) });
     toolCalls.push({ name: turn.name, args: turn.args, ok: Boolean(result.ok), error: result.ok ? undefined : String(result.error) });
+    tracker.addToolCall(turn.name, result.ok ? "ok" : "error", result.ok ? undefined : String(result.error));
     collectSources(turn.name, result as Record<string, unknown>, sources);
   }
   return {
@@ -281,7 +310,7 @@ async function runLoop(
   };
 }
 
-export async function assistantChat(message: string, conversationId?: string) {
+export async function assistantChat(message: string, conversationId: string | undefined, tracker: RequestTracker) {
   await load();
   if (typeof message !== "string" || !message.trim() || message.length > 2000) {
     return { status: "error", answer: "Сообщение должно быть от 1 до 2000 символов." };
@@ -289,10 +318,10 @@ export async function assistantChat(message: string, conversationId?: string) {
   const id = conversationId || randomUUID();
   const input: Item[] = [...(state.conversations[id] || [])];
   input.push({ role: "user", content: message.trim() });
-  return runLoop(input, id, [], []);
+  return runLoop(input, id, [], [], tracker);
 }
 
-export async function assistantConfirm(pendingId: string, approve: boolean) {
+export async function assistantConfirm(pendingId: string, approve: boolean, tracker: RequestTracker) {
   await load();
   const pending = state.pending[pendingId];
   if (!pending) return { status: "error", answer: "Подтверждение не найдено или уже использовано." };
@@ -306,6 +335,7 @@ export async function assistantConfirm(pendingId: string, approve: boolean) {
     return { status: "cancelled", answer: "Действие отменено, данные не изменены.", tool_calls: pending.tool_calls, sources: pending.sources };
   }
   const result = await executeTool(pending.name, pending.args);
+  tracker.addToolCall(pending.name, result.ok ? "ok" : "error", result.ok ? undefined : String(result.error));
   const input = [...pending.input, { type: "function_call_output", call_id: pending.call_id, output: JSON.stringify(result) }];
   const toolCalls = [...pending.tool_calls, {
     name: pending.name,
@@ -321,5 +351,5 @@ export async function assistantConfirm(pendingId: string, approve: boolean) {
     await persist();
     return { conversation_id: pending.conversation_id, status: "error", answer, tool_calls: toolCalls, sources };
   }
-  return runLoop(input, pending.conversation_id, toolCalls, sources);
+  return runLoop(input, pending.conversation_id, toolCalls, sources, tracker);
 }

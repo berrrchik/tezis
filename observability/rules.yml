@@ -1,0 +1,38 @@
+groups:
+  - name: tezis
+    rules:
+      - alert: TezisErrorSpike
+        expr: sum(increase(tezis_requests_total{status="error"}[2m])) >= 3
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Всплеск ошибок в сервисе Тезис"
+          description: "За 2 минуты не меньше 3 ошибочных запросов ({{ $value }}). Проверь /api/ops/requests?only_errors=1 и журнал запросов."
+
+      - alert: TezisBudgetExceeded
+        expr: tezis_daily_cost_usd > tezis_daily_budget_usd
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Превышен дневной бюджет на модель"
+          description: "Расход за сутки UTC ({{ $value }} USD) выше дневного бюджета tezis_daily_budget_usd."
+
+      - alert: TezisServiceDown
+        expr: up{job="tezis-api"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Сервис Тезис недоступен для Prometheus"
+          description: "Prometheus не может собрать /metrics приложения дольше 15 секунд."
+
+      - alert: TezisSlowRequests
+        expr: histogram_quantile(0.95, sum by (le) (increase(tezis_model_latency_seconds_bucket{kind!="embedding"}[5m]))) > 10
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Медленные ответы модели"
+          description: "p95 задержки вызовов модели выше 10 секунд за последние 5 минут."
