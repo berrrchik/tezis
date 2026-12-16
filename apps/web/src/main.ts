@@ -513,7 +513,7 @@ async function loadOps(silent = false): Promise<void> {
   try {
     const [summaryResponse, feedResponse] = await Promise.all([
       fetch("/api/ops/summary?minutes=60"),
-      fetch("/api/ops/reports?limit=10"),
+      fetch("/api/ops/reports?limit=20"),
     ]);
     const summaryData = (await summaryResponse.json().catch(() => ({}))) as Partial<OpsSummary> & { error?: string };
     if (!summaryResponse.ok) throw new Error(summaryData.error || `HTTP ${summaryResponse.status}`);

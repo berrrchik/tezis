@@ -14,6 +14,12 @@
 - CI-ключ в `~deploy-tezis/.ssh/authorized_keys`:
   `command="sudo -n /usr/local/sbin/tezis-deploy",restrict ...`.
 - `/srv/edge/sites/tezis.caddy` — site-файл Caddy.
+- `/srv/tezis/.env` — только `GRAFANA_ADMIN_PASSWORD` и `GF_SERVER_ROOT_URL`
+  для compose-интерполяции Grafana (600, в Git не попадает).
+- `/data/requests.jsonl` и `/data/ops.json` в volume `tezis_data` — журнал
+  запросов и лента сводок/алертов.
+- `observability/` — `prometheus.yml`, `rules.yml`, provisioning и дашборд
+  Grafana; монтируются в контейнеры из `/srv/tezis/observability`.
 
 ## Первичная настройка (root)
 
@@ -70,6 +76,57 @@ IMAGE_TAG=<previous-sha> docker compose up -d
 ```
 
 Volume `tezis_data` не удаляется.
+
+## Мониторинг
+
+Сервисы `prometheus` и `grafana` описаны в `compose.yaml` и поднимаются тем же
+`docker compose up -d`, что и `app`; порты слушают только `127.0.0.1:9090` и
+`127.0.0.1:3000`. Grafana отдаётся через приложение по `/grafana/`
+(`GRAFANA_URL=http://grafana:3000`), анонимный Viewer; вход в админку отключён
+формой (`GF_AUTH_DISABLE_LOGIN_FORM=true`), пароль admin — из `.env`.
+
+Проверка с сервера (порт наружу не публикуется):
+
+```bash
+curl -fsS http://127.0.0.1:9090/-/ready
+curl -fsS 'http://127.0.0.1:9090/api/v1/targets' | python3 -m json.tool | head
+curl -fsS 'http://127.0.0.1:9090/api/v1/rules' | python3 -m json.tool | head
+curl -fsS http://127.0.0.1:3000/api/health
+curl -fsS https://<domain>/grafana/api/health
+```
+
+Метрики модели: `tezis_model_calls_total`, `tezis_model_tokens_total{type}`,
+`tezis_model_cost_usd_total`, `tezis_model_latency_seconds`,
+`tezis_model_retries_total`, `tezis_tool_calls_total`,
+`tezis_requests_total`, `tezis_daily_cost_usd`, `tezis_daily_budget_usd`,
+`tezis_recent_errors` (окно 2 мин), `tezis_recent_requests`.
+
+Настройка env на сервере:
+
+```env
+DAILY_PAID_LIMIT=5
+OPS_DAILY_BUDGET_USD=0.50
+OPS_REPORT_PERIOD_MIN=60
+OPS_REPORT_INTERVAL_MIN=60
+OPS_ALERT_POLL_SEC=10
+OPS_ALERT_COOLDOWN_MIN=30
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_CHAT_ID=...
+```
+
+и отдельный `/srv/tezis/.env` (600):
+
+```env
+GRAFANA_ADMIN_PASSWORD=...
+GF_SERVER_ROOT_URL=https://<domain>/grafana/
+```
+
+После правки env применить без пересборки образа:
+`sudo -n /usr/local/sbin/tezis-deploy` (скрипт делает `up -d` и пересоздаёт
+`tezis-app-1` при изменении env). При изменении правил/конфига Prometheus
+поднять метку `tezis.config-rev` в `compose.yaml`, чтобы контейнер
+пересоздался и перечитал правила; дашборд Grafana подхватывается провайдером
+в течение 30 секунд.
 
 ## Проверка
 
