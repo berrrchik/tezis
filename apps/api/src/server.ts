@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
@@ -16,7 +16,7 @@ import { postOpenAI } from "./model-http.js";
 import { initMetrics, startRequest, renderMetrics, getRequests, zeroUsage, type RequestTracker } from "./metrics.js";
 import { opsAsk } from "./ops/agent.js";
 import { buildSummary } from "./ops/summary.js";
-import { initOpsState, listOpsFeed, sendOpsReport, startOpsScheduler } from "./ops/service.js";
+import { initOpsState, listOpsFeed, startOpsScheduler } from "./ops/service.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
@@ -307,19 +307,6 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
   }
 }
 
-function sameToken(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
-function opsAuthorized(req: IncomingMessage): boolean {
-  const expected = process.env.OPS_TOKEN;
-  if (!expected) return true;
-  const given = req.headers["x-ops-token"];
-  return typeof given === "string" && sameToken(given, expected);
-}
-
 function proxyGrafana(req: IncomingMessage, res: ServerResponse, url: URL): void {
   const base = process.env.GRAFANA_URL;
   if (!base) {
@@ -358,10 +345,6 @@ function proxyGrafana(req: IncomingMessage, res: ServerResponse, url: URL): void
 }
 
 async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  if (!opsAuthorized(req)) {
-    json(res, 401, { error: "Нужен токен наблюдателя." });
-    return;
-  }
   const path = url.pathname;
   try {
     if (path === "/api/ops/summary") {
@@ -404,6 +387,10 @@ async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): P
         json(res, 405, { error: "Метод не разрешён." });
         return;
       }
+      if (rateLimited(clientIp(req))) {
+        json(res, 429, { error: "Слишком много запросов. Подождите минуту." });
+        return;
+      }
       const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
       const tracker = await startRequest("/api/ops/ask", "ops");
       const result = await opsAsk(String(data.question || ""), tracker);
@@ -421,15 +408,6 @@ async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): P
           retries: tracker.retries,
         },
       });
-      return;
-    }
-    if (path === "/api/ops/report/send") {
-      if (req.method !== "POST") {
-        json(res, 405, { error: "Метод не разрешён." });
-        return;
-      }
-      const out = await sendOpsReport("manual");
-      json(res, 200, { report: out.report });
       return;
     }
     json(res, 404, { error: "Метод API не найден." });

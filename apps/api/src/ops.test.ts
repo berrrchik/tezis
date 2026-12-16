@@ -58,7 +58,7 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 4000): Promise
   throw new Error("waitFor timeout");
 }
 
-test("ops API, auth, feed, scheduled reports and alert watcher", async () => {
+test("ops API, feed, scheduled reports and alert watcher", async () => {
   let alertPolls = 0;
   const prom = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -97,10 +97,8 @@ test("ops API, auth, feed, scheduled reports and alert watcher", async () => {
     OPS_ALERT_POLL_MS: "80",
   });
   const base = `http://127.0.0.1:18086`;
-  const headers = { "Content-Type": "application/json", "x-ops-token": "ops-test-token" };
+  const headers = { "Content-Type": "application/json" };
   try {
-    const denied = await fetch(`${base}/api/ops/summary`);
-    assert.equal(denied.status, 401);
     const allowed = await fetch(`${base}/api/ops/summary`, { headers });
     assert.equal(allowed.status, 200);
     assert.equal((await allowed.json()).requests, 0);
@@ -123,13 +121,6 @@ test("ops API, auth, feed, scheduled reports and alert watcher", async () => {
     assert.equal(askBody.tool_calls[0].name, "get_summary");
     assert.match(askBody.answer, /запросов/);
     assert.ok(askBody.usage.calls >= 2);
-
-    const askDenied = await fetch(`${base}/api/ops/ask`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: "Что происходит?" }),
-    });
-    assert.equal(askDenied.status, 401);
 
     const summary = await fetch(`${base}/api/ops/summary?minutes=60`, { headers }).then((r) => r.json());
     assert.ok(summary.requests >= 2);
@@ -156,12 +147,6 @@ test("ops API, auth, feed, scheduled reports and alert watcher", async () => {
     const reportItems = feed.items.filter((item: { type: string }) => item.type === "report");
     assert.ok(reportItems.length >= 1);
     assert.match(reportItems[0].text, /бюджет дня/);
-
-    const manual = await fetch(`${base}/api/ops/report/send`, { method: "POST", headers, body: "{}" });
-    assert.equal(manual.status, 200);
-    const manualBody = await manual.json();
-    assert.equal(manualBody.report.type, "report");
-    assert.equal(manualBody.report.title, "Сводка по запросу");
 
     const metricsText = await fetch(`${base}/metrics`).then((r) => r.text());
     assert.match(metricsText, /tezis_requests_total\{route="\/api\/brief",kind="brief",status="ok"\} 1/);

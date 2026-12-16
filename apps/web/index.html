@@ -92,6 +92,72 @@
       <div id="assistant-pending" hidden></div>
     </section>
 
+    <section class="card" id="observer-section">
+      <div class="card-head">
+        <div>
+          <h2>Наблюдатель</h2>
+          <p class="hint">Метрики Prometheus, расход модели, ошибки и сводки</p>
+        </div>
+        <span class="badge" id="ops-badge">загрузка…</span>
+      </div>
+      <p class="error-note" id="ops-error" hidden></p>
+      <div class="ops-metrics" aria-label="Ключевые метрики">
+        <div class="ops-metric">
+          <div class="ops-metric-label">Расход за час</div>
+          <div class="ops-metric-value" id="ops-cost">…</div>
+          <div class="ops-metric-note" id="ops-cost-note">загрузка метрик…</div>
+        </div>
+        <div class="ops-metric">
+          <div class="ops-metric-label">Запросы за час</div>
+          <div class="ops-metric-value" id="ops-requests">…</div>
+          <div class="ops-metric-note" id="ops-requests-note">загрузка метрик…</div>
+        </div>
+        <div class="ops-metric">
+          <div class="ops-metric-label">p95 ответа модели</div>
+          <div class="ops-metric-value" id="ops-p95">…</div>
+          <div class="ops-metric-note" id="ops-p95-note">загрузка метрик…</div>
+        </div>
+        <div class="ops-metric">
+          <div class="ops-metric-label">Инструменты за час</div>
+          <div class="ops-metric-value" id="ops-tools">…</div>
+          <div class="ops-metric-note" id="ops-tools-note">загрузка метрик…</div>
+        </div>
+      </div>
+
+      <div class="ops-ask-head">
+        <h3>Спросить наблюдателя</h3>
+        <span class="hint">Агент сам вызывает API метрик, а не гадает</span>
+      </div>
+      <div class="ops-samples">
+        <span class="hint">Вопросы:</span>
+        <button type="button" class="btn-sm" data-ops-sample="Что происходит с сервисом?">Что происходит</button>
+        <button type="button" class="btn-sm" data-ops-sample="Какие запросы самые дорогие?">Самые дорогие</button>
+        <button type="button" class="btn-sm" data-ops-sample="Какие запросы самые медленные?">Самые медленные</button>
+        <button type="button" class="btn-sm" data-ops-sample="Уложились в бюджет?">Бюджет</button>
+      </div>
+      <div class="field">
+        <label class="field-label" for="ops-question">Вопрос о состоянии сервиса</label>
+        <input id="ops-question" type="text" maxlength="1000" autocomplete="off"
+          placeholder="Например: что происходит с сервисом?" />
+      </div>
+      <div class="actions">
+        <button class="btn-primary" type="button" id="ops-ask">Спросить</button>
+        <span class="hint" id="ops-ask-status"></span>
+      </div>
+      <div class="ops-chat" id="ops-chat"></div>
+
+      <div class="ops-divider"></div>
+
+      <div class="ops-feed-head">
+        <h3>Сводки и алерты</h3>
+        <span class="hint">по расписанию и сразу при алертах</span>
+      </div>
+      <div class="ops-feed" id="ops-feed">
+        <p class="empty-state" id="ops-feed-empty">Сводок ещё нет: первая придёт по расписанию или при алерте.</p>
+      </div>
+      <a class="ops-link" href="/grafana/" target="_blank" rel="noopener">Открыть Grafana-дашборд →</a>
+    </section>
+
     <section class="card" id="examples-section">
       <div class="card-head">
         <div>
