@@ -176,7 +176,7 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Доля ошибок за 5 мин",
+      "title": "Доля ошибок за час",
       "gridPos": {
         "h": 5,
         "w": 4,
@@ -190,7 +190,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(tezis_requests_total{status=\"error\"}[5m])) / clamp_min(sum(increase(tezis_requests_total[5m])), 1)"
+          "expr": "sum(increase(tezis_requests_total{status=\"error\",kind!=\"embedding\"}[1h])) / clamp_min(sum(increase(tezis_requests_total{kind!=\"embedding\"}[1h])), 1)"
         }
       ],
       "fieldConfig": {
@@ -215,7 +215,7 @@
           },
           "mappings": [],
           "decimals": 1,
-          "description": "Доля ошибочных запросов"
+          "description": "Доля ошибочных запросов без внутренних эмбеддингов"
         },
         "overrides": []
       },
@@ -249,7 +249,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(tezis_model_latency_seconds_bucket{kind!=\"embedding\"}[5m])))"
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(tezis_model_latency_seconds_bucket{kind!=\"embedding\"}[1h])))"
         }
       ],
       "fieldConfig": {
@@ -286,7 +286,7 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Повторы за 5 мин",
+      "title": "Повторы за час",
       "gridPos": {
         "h": 5,
         "w": 4,
@@ -300,7 +300,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(tezis_model_retries_total[5m]))"
+          "expr": "sum(increase(tezis_model_retries_total[1h])) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -340,8 +340,8 @@
     },
     {
       "id": 7,
-      "type": "timeseries",
-      "title": "Стоимость по маршрутам, USD/мин",
+      "type": "bargauge",
+      "title": "Стоимость по маршрутам за час, USD",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -355,38 +355,45 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(tezis_model_cost_usd_total[5m])) * 60",
-          "legendFormat": "{{route}}"
+          "expr": "sum by (route) (increase(tezis_model_cost_usd_total[1h]))",
+          "legendFormat": "{{route}}",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 12,
-            "showPoints": "never"
-          }
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 6
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
       }
     },
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Запросы и ошибки в минуту",
+      "title": "Запросы и ошибки во времени",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -400,12 +407,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(tezis_requests_total[1m]))",
+          "expr": "sum(rate(tezis_requests_total{kind!=\"embedding\"}[5m]))",
           "legendFormat": "все"
         },
         {
           "refId": "B",
-          "expr": "sum(rate(tezis_requests_total{status=\"error\"}[1m]))",
+          "expr": "sum(rate(tezis_requests_total{status=\"error\",kind!=\"embedding\"}[5m]))",
           "legendFormat": "ошибки"
         }
       ],
@@ -435,8 +442,8 @@
     },
     {
       "id": 9,
-      "type": "timeseries",
-      "title": "Токены по типам в минуту",
+      "type": "bargauge",
+      "title": "Токены по типам за час",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -450,32 +457,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (type) (rate(tezis_model_tokens_total[5m])) * 60",
-          "legendFormat": "{{type}}"
+          "expr": "sum by (type) (increase(tezis_model_tokens_total[1h]))",
+          "legendFormat": "{{type}}",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 12,
-            "showPoints": "never"
-          }
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
       }
     },
     {
@@ -530,8 +544,8 @@
     },
     {
       "id": 11,
-      "type": "timeseries",
-      "title": "Вызовы инструментов за 5 мин",
+      "type": "bargauge",
+      "title": "Вызовы инструментов за час",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -545,38 +559,45 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (tool, status) (increase(tezis_tool_calls_total[5m]))",
-          "legendFormat": "{{tool}} · {{status}}"
+          "expr": "sum by (tool) (increase(tezis_tool_calls_total[1h])) or vector(0)",
+          "legendFormat": "{{tool}}",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 12,
-            "showPoints": "never"
-          }
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
       }
     },
     {
       "id": 12,
-      "type": "timeseries",
-      "title": "Стоимость и токены по моделям",
+      "type": "bargauge",
+      "title": "Стоимость по моделям за час, USD",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -590,37 +611,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model) (rate(tezis_model_cost_usd_total[5m])) * 60",
-          "legendFormat": "$ {{model}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by (model) (rate(tezis_model_tokens_total[5m])) * 60",
-          "legendFormat": "ток. {{model}}"
+          "expr": "sum by (model) (increase(tezis_model_cost_usd_total[1h]))",
+          "legendFormat": "{{model}}",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 12,
-            "showPoints": "never"
-          }
+          "unit": "currencyUSD",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 6
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
       }
     }
   ],
@@ -634,12 +657,12 @@
     "list": []
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-6h",
     "to": "now"
   },
   "timepicker": {},
   "timezone": "utc",
   "title": "Тезис: мониторинг",
   "uid": "tezis-monitoring",
-  "version": 1
+  "version": 2
 }
