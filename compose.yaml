@@ -51,7 +51,7 @@ services:
     security_opt:
       - no-new-privileges:true
     labels:
-      tezis.config-rev: "2026-12-16-1"
+      tezis.config-rev: "2026-12-16-2"
 
   grafana:
     image: grafana/grafana-oss:11.4.0
