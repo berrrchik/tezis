@@ -190,7 +190,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(tezis_requests_total{status=\"error\",kind!=\"embedding\"}[1h])) / clamp_min(sum(increase(tezis_requests_total{kind!=\"embedding\"}[1h])), 1)"
+          "expr": "tezis_hour_error_rate"
         }
       ],
       "fieldConfig": {
@@ -230,7 +230,8 @@
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value"
-      }
+      },
+      "description": "Доля ошибок за последний час по журналу запросов (без внутренних эмбеддингов)"
     },
     {
       "id": 5,
@@ -249,7 +250,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(tezis_model_latency_seconds_bucket{kind!=\"embedding\"}[1h])))"
+          "expr": "tezis_hour_p95_seconds"
         }
       ],
       "fieldConfig": {
@@ -281,7 +282,8 @@
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value"
-      }
+      },
+      "description": "p95 длительности запросов за последний час по журналу"
     },
     {
       "id": 6,
@@ -300,7 +302,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(tezis_model_retries_total[1h])) or vector(0)"
+          "expr": "tezis_hour_retries"
         }
       ],
       "fieldConfig": {
@@ -355,7 +357,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (increase(tezis_model_cost_usd_total[1h]))",
+          "expr": "tezis_hour_cost_usd",
           "legendFormat": "{{route}}",
           "instant": true
         }
@@ -388,7 +390,8 @@
         "orientation": "horizontal",
         "displayMode": "basic",
         "showUnfilled": true
-      }
+      },
+      "description": "Стоимость модели по маршрутам за последний час"
     },
     {
       "id": 8,
@@ -457,7 +460,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (type) (increase(tezis_model_tokens_total[1h]))",
+          "expr": "tezis_hour_tokens",
           "legendFormat": "{{type}}",
           "instant": true
         }
@@ -490,7 +493,8 @@
         "orientation": "horizontal",
         "displayMode": "basic",
         "showUnfilled": true
-      }
+      },
+      "description": "Токены по типам за последний час"
     },
     {
       "id": 10,
@@ -559,7 +563,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (tool) (increase(tezis_tool_calls_total[1h])) or vector(0)",
+          "expr": "tezis_hour_tool_calls",
           "legendFormat": "{{tool}}",
           "instant": true
         }
@@ -592,7 +596,8 @@
         "orientation": "horizontal",
         "displayMode": "basic",
         "showUnfilled": true
-      }
+      },
+      "description": "Вызовы инструментов за последний час"
     },
     {
       "id": 12,
@@ -611,7 +616,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (model) (increase(tezis_model_cost_usd_total[1h]))",
+          "expr": "tezis_hour_cost_usd_by_model",
           "legendFormat": "{{model}}",
           "instant": true
         }
@@ -644,7 +649,8 @@
         "orientation": "horizontal",
         "displayMode": "basic",
         "showUnfilled": true
-      }
+      },
+      "description": "Стоимость модели по моделям за последний час"
     }
   ],
   "refresh": "15s",

@@ -71,6 +71,8 @@ test("tracker writes journal, prometheus metrics and daily totals", async () => 
     const afterError = (await metrics.renderMetrics()).body;
     assert.match(afterError, /tezis_recent_errors 1/);
     assert.match(afterError, /tezis_recent_requests 2/);
+    assert.match(afterError, /tezis_hour_error_rate 0\.5/);
+    assert.match(afterError, /tezis_hour_cost_usd\{route="\/api\/test"\}/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

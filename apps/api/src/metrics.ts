@@ -120,6 +120,50 @@ const recentErrorsGauge = new Gauge({
   help: "Ошибочные запросы за последние 2 минуты",
   registers: [register],
 });
+const hourRequestsGauge = new Gauge({
+  name: "tezis_hour_requests",
+  help: "Запросы за последний час (без внутренних эмбеддингов)",
+  registers: [register],
+});
+const hourErrorRateGauge = new Gauge({
+  name: "tezis_hour_error_rate",
+  help: "Доля ошибок за последний час",
+  registers: [register],
+});
+const hourP95Gauge = new Gauge({
+  name: "tezis_hour_p95_seconds",
+  help: "p95 длительности запросов за последний час",
+  registers: [register],
+});
+const hourRetriesGauge = new Gauge({
+  name: "tezis_hour_retries",
+  help: "Повторы за последний час",
+  registers: [register],
+});
+const hourCostByRouteGauge = new Gauge({
+  name: "tezis_hour_cost_usd",
+  help: "Стоимость модели по маршрутам за последний час",
+  labelNames: ["route"],
+  registers: [register],
+});
+const hourCostByModelGauge = new Gauge({
+  name: "tezis_hour_cost_usd_by_model",
+  help: "Стоимость модели по моделям за последний час",
+  labelNames: ["model"],
+  registers: [register],
+});
+const hourTokensGauge = new Gauge({
+  name: "tezis_hour_tokens",
+  help: "Токены по типам за последний час",
+  labelNames: ["type"],
+  registers: [register],
+});
+const hourToolCallsGauge = new Gauge({
+  name: "tezis_hour_tool_calls",
+  help: "Вызовы инструментов за последний час",
+  labelNames: ["tool"],
+  registers: [register],
+});
 
 export const PRICING_SOURCE =
   "OpenAI API pricing, проверено 2026-12-16: gpt-6-luna вход $0.10/1M, " +
@@ -248,6 +292,58 @@ function refreshRecentGauges(): void {
   recentErrorsGauge.set(errors);
 }
 
+function percentile(values: number[], p: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+  return sorted[index];
+}
+
+function refreshHourGauges(): void {
+  const since = Date.now() - 3_600_000;
+  const recent = records.filter((record) => Date.parse(record.ts) >= since);
+  let requests = 0;
+  let errors = 0;
+  let retries = 0;
+  const durations: number[] = [];
+  const tokens = { input: 0, cached_input: 0, output: 0, reasoning: 0 };
+  const byRoute = new Map<string, number>();
+  const byModel = new Map<string, number>();
+  const tools = new Map<string, number>();
+  for (const record of recent) {
+    const cost = record.cost_usd || 0;
+    if (cost > 0) {
+      byRoute.set(record.route, (byRoute.get(record.route) || 0) + cost);
+      byModel.set(record.model, (byModel.get(record.model) || 0) + cost);
+    }
+    if (record.kind !== "embedding") {
+      requests += 1;
+      if (record.status === "error") errors += 1;
+      retries += record.retries || 0;
+      if ((record.calls || 0) > 0) durations.push(record.duration_ms / 1000);
+    }
+    tokens.input += record.tokens?.input_tokens || 0;
+    tokens.cached_input += record.tokens?.cached_tokens || 0;
+    tokens.output += record.tokens?.output_tokens || 0;
+    tokens.reasoning += record.tokens?.reasoning_tokens || 0;
+    for (const tool of record.tools || []) {
+      tools.set(tool.name, (tools.get(tool.name) || 0) + 1);
+    }
+  }
+  hourRequestsGauge.set(requests);
+  hourErrorRateGauge.set(requests ? errors / requests : 0);
+  hourP95Gauge.set(percentile(durations, 0.95));
+  hourRetriesGauge.set(retries);
+  hourCostByRouteGauge.reset();
+  for (const [route, value] of byRoute) hourCostByRouteGauge.set({ route }, value);
+  hourCostByModelGauge.reset();
+  for (const [model, value] of byModel) hourCostByModelGauge.set({ model }, value);
+  hourTokensGauge.reset();
+  for (const [type, value] of Object.entries(tokens)) if (value > 0) hourTokensGauge.set({ type }, value);
+  hourToolCallsGauge.reset();
+  for (const [tool, value] of tools) hourToolCallsGauge.set({ tool }, value);
+}
+
 function rebuildDaily(): void {
   const date = today();
   daily = { date, cost_usd: 0, requests: 0, errors: 0, tokens: 0 };
@@ -282,6 +378,7 @@ async function loadMetrics(): Promise<void> {
   rebuildDaily();
   syncDailyGauges();
   refreshRecentGauges();
+  refreshHourGauges();
 }
 
 export async function initMetrics(): Promise<void> {
@@ -411,6 +508,7 @@ export class RequestTracker {
     const trimmed = records.length > MAX_RECORDS;
     if (trimmed) records = records.slice(-KEEP_RECORDS);
     refreshRecentGauges();
+    refreshHourGauges();
     await enqueuePersist(record, trimmed);
     return record;
   }
@@ -498,6 +596,7 @@ export async function renderMetrics(): Promise<{ contentType: string; body: stri
   await initMetrics();
   syncDailyGauges();
   refreshRecentGauges();
+  refreshHourGauges();
   return { contentType: register.contentType, body: await register.metrics() };
 }
 
