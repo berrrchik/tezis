@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -320,6 +320,43 @@ function opsAuthorized(req: IncomingMessage): boolean {
   return typeof given === "string" && sameToken(given, expected);
 }
 
+function proxyGrafana(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const base = process.env.GRAFANA_URL;
+  if (!base) {
+    json(res, 404, { error: "Grafana не настроена." });
+    return;
+  }
+  let target: URL;
+  try {
+    target = new URL(url.pathname + url.search, base);
+  } catch {
+    json(res, 502, { error: "Grafana недоступна." });
+    return;
+  }
+  const headers: Record<string, string | string[] | undefined> = { ...req.headers };
+  headers.host = target.host;
+  headers["x-forwarded-host"] = req.headers.host || "";
+  headers["x-forwarded-proto"] = "https";
+  const proxyReq = httpRequest(
+    {
+      hostname: target.hostname,
+      port: target.port || 80,
+      path: target.pathname + target.search,
+      method: req.method,
+      headers,
+    },
+    (proxyRes) => {
+      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      proxyRes.pipe(res);
+    },
+  );
+  proxyReq.on("error", () => {
+    if (!res.headersSent) json(res, 502, { error: "Grafana недоступна." });
+    else res.end();
+  });
+  req.pipe(proxyReq);
+}
+
 async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   if (!opsAuthorized(req)) {
     json(res, 401, { error: "Нужен токен наблюдателя." });
@@ -449,6 +486,10 @@ const server = createServer((req, res) => {
   }
   if (url.pathname.startsWith("/api/ops/")) {
     void handleOps(req, res, url);
+    return;
+  }
+  if (url.pathname === "/grafana" || url.pathname.startsWith("/grafana/")) {
+    proxyGrafana(req, res, url);
     return;
   }
   if (url.pathname === "/api/health") {
