@@ -99,12 +99,28 @@ curl -fsS https://<domain>/grafana/api/health
 `tezis_model_cost_usd_total`, `tezis_model_latency_seconds`,
 `tezis_model_retries_total`, `tezis_tool_calls_total`,
 `tezis_requests_total`, `tezis_daily_cost_usd`, `tezis_daily_budget_usd`,
-`tezis_recent_errors` (окно 2 мин), `tezis_recent_requests`.
+`tezis_recent_errors` (окно 2 мин), `tezis_recent_requests`,
+`tezis_cache_hits_total{route}`, `tezis_cache_misses_total{route}`,
+`tezis_model_queue_depth`, `tezis_model_active_calls`,
+`tezis_model_queue_wait_seconds`, `tezis_queue_rejected_total{reason}`,
+`tezis_model_tier_calls_total{route,model,tier,status}`,
+`tezis_limit_rejections_total{reason}`.
 
 Настройка env на сервере:
 
 ```env
 DAILY_PAID_LIMIT=5
+USER_DAILY_LIMIT=10
+CHEAP_MAX_CHARS=700
+CHEAP_SERVICE_TIER=flex
+MODEL_MAX_CONCURRENT=2
+MODEL_MAX_QUEUE=2
+MODEL_QUEUE_TIMEOUT_MS=15000
+MODEL_TIMEOUT_MS=25000
+MODEL_MAX_RETRIES=1
+MODEL_RETRY_DELAY_MS=250
+ASSISTANT_CACHE_TTL_MS=300000
+OPS_CACHE_TTL_MS=60000
 OPS_DAILY_BUDGET_USD=0.50
 OPS_REPORT_PERIOD_MIN=60
 OPS_REPORT_INTERVAL_MIN=60

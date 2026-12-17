@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { postOpenAI } from "./model-http.js";
@@ -26,10 +26,13 @@ export type BriefRecord = BriefInput & {
 type Store = { briefs: BriefRecord[] };
 let store: Store = { briefs: [] };
 let ready = false;
-let version = 0;
 
-export function libraryVersion(): string {
-  return `v${version}`;
+export async function libraryVersion(): Promise<string> {
+  await load();
+  return createHash("sha256")
+    .update(store.briefs.map((brief) => `${brief.id}:${brief.updated_at}`).join("|"))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 function content(record: BriefInput): string {
@@ -100,10 +103,7 @@ export async function seedFromCache(
     });
     added += 1;
   }
-  if (added > 0) {
-    version += 1;
-    await persist();
-  }
+  if (added > 0) await persist();
   return added;
 }
 
@@ -121,7 +121,6 @@ export async function ensureBrief(sourceHash: string, brief: BriefInput): Promis
     vector: await embed(content(brief)),
   };
   store.briefs.push(record);
-  version += 1;
   await persist();
   return record;
 }
@@ -137,7 +136,6 @@ export async function createBrief(input: BriefInput): Promise<BriefRecord> {
     vector: await embed(content(input)),
   };
   store.briefs.push(record);
-  version += 1;
   await persist();
   return record;
 }
@@ -153,7 +151,6 @@ export async function updateBrief(
   if (patch.summary !== undefined) record.summary = patch.summary;
   record.updated_at = new Date().toISOString();
   record.vector = await embed(content(record));
-  version += 1;
   await persist();
   return record;
 }
@@ -163,7 +160,6 @@ export async function deleteBrief(id: string): Promise<boolean> {
   const index = store.briefs.findIndex((item) => item.id === id);
   if (index < 0) return false;
   store.briefs.splice(index, 1);
-  version += 1;
   await persist();
   return true;
 }

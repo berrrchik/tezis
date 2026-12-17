@@ -59,12 +59,27 @@ function clientIp(req: IncomingMessage): string {
   return req.socket.remoteAddress || "unknown";
 }
 
-function rateLimited(ip: string): boolean {
+type RateLimitResult = { limited: boolean; retryAfterSec: number };
+
+function rateLimited(ip: string): RateLimitResult {
   const now = Date.now();
   const recent = (hits.get(ip) || []).filter((at) => now - at < WINDOW_MS);
   recent.push(now);
   hits.set(ip, recent);
-  return recent.length > MAX_REQUESTS;
+  if (recent.length <= MAX_REQUESTS) return { limited: false, retryAfterSec: 0 };
+  const retryAfterSec = Math.max(1, Math.ceil((recent[0] + WINDOW_MS - now) / 1000));
+  return { limited: true, retryAfterSec };
+}
+
+function rateLimitResponse(res: ServerResponse, result: RateLimitResult): void {
+  setRetryAfter(res, result.retryAfterSec);
+  json(res, 429, {
+    error: `Слишком много запросов с этого адреса: не больше ${MAX_REQUESTS} в минуту. Подождите немного.`,
+    code: "rate_limit",
+    limit: MAX_REQUESTS,
+    retry_after: result.retryAfterSec,
+    reset_at: new Date(Date.now() + result.retryAfterSec * 1000).toISOString(),
+  });
 }
 
 async function loadCache(): Promise<void> {
@@ -323,7 +338,7 @@ async function handleAssistant(
     if (action === "chat" && !conversationId && message.trim() && message.length <= 2000) {
       cacheKey = lookupCacheKey("assistant-chat", {
         message: normalizeLookupText(message),
-        library: libraryVersion(),
+        library: await libraryVersion(),
         model: MODEL,
       });
       const cached = await getCached<Record<string, unknown>>(cacheKey);
@@ -359,9 +374,9 @@ async function handleAssistant(
 }
 
 async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const ip = clientIp(req);
-  if (rateLimited(ip)) {
-    json(res, 429, { error: "Слишком много запросов. Подождите минуту." });
+  const limited = rateLimited(clientIp(req));
+  if (limited.limited) {
+    rateLimitResponse(res, limited);
     return;
   }
   let body: unknown;
@@ -497,8 +512,9 @@ async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): P
         json(res, 405, { error: "Метод не разрешён." });
         return;
       }
-      if (rateLimited(clientIp(req))) {
-        json(res, 429, { error: "Слишком много запросов. Подождите минуту." });
+      const limited = rateLimited(clientIp(req));
+      if (limited.limited) {
+        rateLimitResponse(res, limited);
         return;
       }
       const data = JSON.parse(await readBody(req)) as Record<string, unknown>;

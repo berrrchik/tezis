@@ -5,8 +5,9 @@
 Runbook: [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md)
 
 AI-конспект текста: резюме, три тезиса и три действия. Одна монорепа, один
-контракт, веб и iOS. Плюс мониторинг Prometheus/Grafana и агент-наблюдатель
-с вопросами о состоянии сервиса и сводками в Telegram.
+контракт, веб и iOS. Плюс мониторинг Prometheus/Grafana, агент-наблюдатель
+с вопросами о состоянии сервиса и сводками в Telegram, кэш ответов, лимиты
+пользователя и бюджета, очередь и таймауты вызовов модели.
 
 ```text
 apps/api      Node 24 + TypeScript, /api/brief, /api/assistant/*, /api/ops/*,
@@ -62,13 +63,40 @@ GET  /metrics
 GET  /api/ops/summary?minutes=60
 GET  /api/ops/reports?limit=20
 GET  /api/ops/requests?minutes=60&sort=cost|duration|recent&only_errors=1
-POST /api/ops/ask            {"question": "..."}   # общий дневной лимит платных вызовов
+POST /api/ops/ask            {"question": "..."}   # платный агент наблюдателя
 ```
 
 Ответ: `id`, `title`, `summary`, `bullets[3]`, `actions[3]`, `model`,
 `cached`. Ограничения: 200–6000 символов, 5 запросов в минуту на IP,
 кэш по SHA-256 в `/data/cache.json`. Каждый конспект сохраняется в
 `/data/library.json` — библиотеку помощника.
+
+Ошибки и лимиты возвращаются JSON-объектом с `error` и `code`:
+
+- `429 rate_limit` — больше 5 запросов в минуту с IP (есть `Retry-After`,
+  `retry_after`, `reset_at`);
+- `429 user_limit` — дневной лимит оплачиваемых запросов пользователя
+  (`USER_DAILY_LIMIT`, по умолчанию 10; ключ — хэш IP за UTC-сутки, сырой IP
+  не хранится; попадания в кэш бесплатны и лимит не тратят);
+- `429 service_budget` — исчерпан жёсткий дневной бюджет сервиса
+  (`OPS_DAILY_BUDGET_USD`, по умолчанию $0.50; проверяется перед каждым
+  вызовом модели, кэш продолжает отвечать);
+- `429 global_limit` — общий дневной лимит `DAILY_PAID_LIMIT`;
+- `503 queue_full` / `queue_timeout` — очередь к модели заполнена или запрос
+  слишком долго ждал (`MODEL_MAX_CONCURRENT=2`, `MODEL_MAX_QUEUE=2`,
+  `MODEL_QUEUE_TIMEOUT_MS=15000`);
+- `502` — ошибка модели/сети/авторизации (401/400 не повторяются);
+- `504 model_timeout` — таймаут модели (`MODEL_TIMEOUT_MS=25000`), один повтор
+  на 429/5xx/сеть/таймаут (`MODEL_MAX_RETRIES=1`).
+
+Короткие `/api/brief` (до `CHEAP_MAX_CHARS=700` символов) идут через
+`gpt-6-luna` с `service_tier: "flex"` (вдвое дешевле standard); при
+недоступности flex запрос повторяется в standard. Повторные ответы
+`/api/assistant/chat` без `conversation_id` и `/api/ops/ask` кэшируются в
+`/data/response-cache.json` на `ASSISTANT_CACHE_TTL_MS` (5 мин) и
+`OPS_CACHE_TTL_MS` (1 мин); ключ включает нормализованный текст, модель и
+версию библиотеки (хэш её содержимого), ошибки и подтверждения не
+кэшируются.
 
 ## Помощник
 
@@ -97,7 +125,8 @@ USD, задержка, число вызовов модели, повторы (�
 `/data/requests.jsonl`. Стоимость считается по прайсу OpenAI на 16.12.2026:
 `gpt-6-luna` — $0.10 вход / $0.01 кэш / $0.50 выход за 1M токенов,
 `text-embedding-3-small` — $0.02 за 1M; ставки переопределяются переменными
-`OPENAI_*_USD_PER_MTOK`.
+`OPENAI_*_USD_PER_MTOK`. С 17.12.2026 для Flex: `gpt-6-luna` — $0.05 вход /
+$0.005 кэш-вход / $0.25 выход за 1M (`OPENAI_FLEX_*_USD_PER_MTOK`).
 
 `/api/ops/summary`, `/api/ops/reports`, `/api/ops/requests` — публичное
 read-only API мониторинга (без текстов вопросов и секретов). `/api/ops/ask`
@@ -112,7 +141,20 @@ Grafana — только на сервере, 600): `TELEGRAM_BOT_TOKEN`, `TELEG
 `OPS_DAILY_BUDGET_USD` (по умолчанию 0.50), `OPS_REPORT_PERIOD_MIN`,
 `OPS_REPORT_INTERVAL_MIN` (по умолчанию 60), `OPS_ALERT_POLL_SEC` (10),
 `OPS_ALERT_COOLDOWN_MIN` (30), `GRAFANA_ADMIN_PASSWORD`,
-`GF_SERVER_ROOT_URL`. В `.env.production.example` — заглушки.
+`GF_SERVER_ROOT_URL`, `DAILY_PAID_LIMIT` (5), `USER_DAILY_LIMIT` (10),
+`CHEAP_MAX_CHARS` (700), `CHEAP_SERVICE_TIER` (`flex`),
+`MODEL_MAX_CONCURRENT` (2), `MODEL_MAX_QUEUE` (2),
+`MODEL_QUEUE_TIMEOUT_MS` (15000), `MODEL_TIMEOUT_MS` (25000),
+`MODEL_MAX_RETRIES` (1), `MODEL_RETRY_DELAY_MS` (250),
+`ASSISTANT_CACHE_TTL_MS` (300000), `OPS_CACHE_TTL_MS` (60000),
+`OPENAI_FLEX_*_USD_PER_MTOK`. В `.env.production.example` — заглушки.
+
+Метрики дня 34: `tezis_cache_hits_total{route}` / `tezis_cache_misses_total{route}`,
+`tezis_model_queue_depth`, `tezis_model_active_calls`,
+`tezis_model_queue_wait_seconds`, `tezis_queue_rejected_total{reason}`,
+`tezis_model_tier_calls_total{route,model,tier,status}`,
+`tezis_limit_rejections_total{reason}`; в `/api/ops/summary` есть
+`cache_hits`, `cache_misses`, `cache_hit_rate`, `tiers`.
 
 Алерты Prometheus: `TezisErrorSpike` (`tezis_recent_errors >= 3` за 2 минуты),
 `TezisBudgetExceeded` (`tezis_daily_cost_usd > tezis_daily_budget_usd`),
@@ -140,6 +182,21 @@ xcrun simctl launch booted ru.quietdigital.tezis
 Кнопка «Помощник» открывает чат с инструментами, RAG и подтверждением
 изменений; `--assistant --assistant-count` запускает сценарий подсчёта.
 
+## Нагрузочный сценарий
+
+`scripts/load-test.mjs` повторяет замер и параллельный burst без
+захардкоженного адреса:
+
+```bash
+BASE_URL=https://your-domain.example node scripts/load-test.mjs sequence --out after.json
+BASE_URL=https://your-domain.example node scripts/load-test.mjs burst --count 6 --out burst.json
+```
+
+`sequence` делает новый `/api/brief`, его повтор, два вопроса помощнику и два
+вопроса наблюдателю; `burst` отправляет одновременные `/api/brief` с разными
+текстами и сохраняет статусы, `code`, задержки и JSON сводок/метрик. Скрипт
+делает платные вызовы модели, если в сервисе нет готовых ответов в кэше.
+
 ## Деплой
 
 Сервер: Ubuntu 24.04, Docker + Compose, общий Caddy `edge-caddy-1`,
@@ -165,7 +222,17 @@ Volume `tezis_data` хранит кэш. Образ тегируется git SHA
 - ATS разрешает HTTP только для локальной демонстрации; прод идёт по HTTPS.
 - Кэш и журнал запросов — файлы, не база; для нескольких инстансов нужен
   общий store.
-- Rate limit в памяти процесса, не распределённый.
+- Rate limit, очередь модели, дневной лимит пользователя и кэш ответов
+  живут в процессе/файлах `/data` одного VPS; для нескольких инстансов нужен
+  общий store. Кэш `/api/assistant/chat` и `/api/ops/ask` ограничен TTL;
+  `flex` дешевле, но может быть медленнее standard.
+- Лимит пользователя считается по хэшу IP (за UTC-сутки), поэтому несколько
+  пользователей за одним NAT делят квоту. Проверка бюджета перед вызовом
+  модели не учитывает ещё не завершённые параллельные вызовы; запас
+  `BUDGET_RESERVE_USD` снижает риск превышения.
+- Дневной расход и счётчики хранятся в `requests.jsonl`,
+  `user-limits.json`, `response-cache.json` и `library.json` в volume
+  `tezis_data`; секреты и тексты запросов в журнал не пишутся.
 - Prometheus и Grafana слушают только `127.0.0.1` VPS; Grafana отдаётся
   read-only через `/grafana/` (анонимный Viewer), Prometheus — только с
   сервера/через доступ к VPS.

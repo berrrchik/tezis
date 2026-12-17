@@ -275,7 +275,7 @@ test("short brief uses flex tier and falls back to standard when flex fails", as
   }
 });
 
-test("queue accepts 2 active + 2 waiting and rejects excess with clear 503", async () => {
+test("queue accepts 2 active + 2 waiting, rejects excess 503 and per-minute limit 429", async () => {
   const llm = await startFakeLlm(19104, () => ({ json: briefPayload(), delayMs: 180 }));
   const app = await startApp(18104, {
     MOCK_AI: "0",
@@ -292,16 +292,23 @@ test("queue accepts 2 active + 2 waiting and rejects excess with clear 503", asy
     MODEL_RETRY_DELAY_MS: "1",
   });
   try {
-    const calls = Array.from({ length: 5 }, (_, index) =>
+    const calls = Array.from({ length: 6 }, (_, index) =>
       post(app.base, "/api/brief", { text: `${TEXT} Параллельный запрос номер ${index + 1}.` }),
     );
     const results = await Promise.all(calls);
     const statuses = results.map((item) => item.status).sort((a, b) => a - b);
-    assert.deepEqual(statuses, [200, 200, 200, 200, 503]);
+    assert.deepEqual(statuses, [200, 200, 200, 200, 429, 503]);
     const rejected = results.find((item) => item.status === 503)!;
     assert.equal(rejected.data.code, "queue_full");
     assert.match(rejected.data.error, /очеред/i);
     assert.ok(rejected.headers.get("retry-after"));
+    const limited = results.find((item) => item.status === 429)!;
+    assert.equal(limited.data.code, "rate_limit");
+    assert.equal(limited.data.limit, 5);
+    assert.match(limited.data.error, /много запросов/i);
+    assert.ok(limited.data.retry_after >= 1);
+    assert.ok(limited.data.reset_at);
+    assert.ok(limited.headers.get("retry-after"));
     assert.equal(llm.responses().length, 4);
     for (const ok of results.filter((item) => item.status === 200)) {
       assert.ok(ok.data.title);
