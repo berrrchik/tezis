@@ -37,6 +37,10 @@ export type OpsSummary = {
   tool_calls: Record<string, number>;
   tool_errors: Record<string, number>;
   embedding_calls: number;
+  cache_hits: number;
+  cache_misses: number;
+  cache_hit_rate: number;
+  tiers: Record<string, number>;
   daily: {
     date: string;
     cost_usd: number;
@@ -106,6 +110,9 @@ export async function buildSummary(minutes = 60): Promise<OpsSummary> {
   let retries = 0;
   let embeddingCalls = 0;
   let requestCount = 0;
+  let cacheHits = 0;
+  let cacheMisses = 0;
+  const tiers: Record<string, number> = {};
   const tokens = {
     input_tokens: 0,
     cached_tokens: 0,
@@ -122,6 +129,9 @@ export async function buildSummary(minutes = 60): Promise<OpsSummary> {
       requestCount += 1;
       if (record.status === "error") errors += 1;
       retries += record.retries || 0;
+      if (record.cache === "hit") cacheHits += 1;
+      if (record.cache === "miss") cacheMisses += 1;
+      if (record.tier) tiers[record.tier] = (tiers[record.tier] || 0) + 1;
     }
     cost += record.cost_usd || 0;
     tokens.input_tokens += record.tokens?.input_tokens || 0;
@@ -176,6 +186,10 @@ export async function buildSummary(minutes = 60): Promise<OpsSummary> {
     tool_calls: toolCounts,
     tool_errors: toolErrors,
     embedding_calls: embeddingCalls,
+    cache_hits: cacheHits,
+    cache_misses: cacheMisses,
+    cache_hit_rate: cacheHits + cacheMisses ? round6(cacheHits / (cacheHits + cacheMisses)) : 0,
+    tiers,
     daily: {
       date: daily.date,
       cost_usd: round6(daily.cost_usd),
@@ -225,6 +239,7 @@ export function formatSummary(summary: OpsSummary, title = "Сводка"): stri
     `Запросы: ${summary.requests} · ошибки: ${summary.errors} (${summary.error_rate_percent}%) · повторы: ${summary.retries}`,
     `Токены: вход ${summary.tokens.input_tokens} (кэш ${summary.tokens.cached_tokens}), выход ${summary.tokens.output_tokens}, всего ${summary.tokens.total_tokens}`,
     `Инструменты: ${toolText}`,
+    `Кэш: попаданий ${summary.cache_hits}, промахов ${summary.cache_misses} (${Math.round(summary.cache_hit_rate * 100)}%)`,
     `Время ответа p95: ${summary.monitoring.p95_latency_seconds} с`,
     "Самые дорогие:",
     ...expensive,

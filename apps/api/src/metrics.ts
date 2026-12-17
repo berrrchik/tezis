@@ -30,6 +30,8 @@ export type RequestRecord = {
   retries: number;
   tools: ToolCall[];
   cached: boolean;
+  cache?: "hit" | "miss";
+  tier?: "standard" | "flex" | "mixed";
   error?: string;
 };
 
@@ -110,6 +112,52 @@ const dailyErrorsGauge = new Gauge({
   help: "Ошибочные запросы за текущие сутки UTC",
   registers: [register],
 });
+const cacheHitsCounter = new Counter({
+  name: "tezis_cache_hits_total",
+  help: "Попадания в кэш ответов",
+  labelNames: ["route"],
+  registers: [register],
+});
+const cacheMissesCounter = new Counter({
+  name: "tezis_cache_misses_total",
+  help: "Промахи кэша ответов",
+  labelNames: ["route"],
+  registers: [register],
+});
+const queueDepthGauge = new Gauge({
+  name: "tezis_model_queue_depth",
+  help: "Сколько вызовов модели ждёт в очереди",
+  registers: [register],
+});
+const activeCallsGauge = new Gauge({
+  name: "tezis_model_active_calls",
+  help: "Сколько вызовов модели выполняется сейчас",
+  registers: [register],
+});
+const queueWaitHistogram = new Histogram({
+  name: "tezis_model_queue_wait_seconds",
+  help: "Ожидание в очереди перед вызовом модели",
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 60],
+  registers: [register],
+});
+const queueRejectedCounter = new Counter({
+  name: "tezis_queue_rejected_total",
+  help: "Отказы очереди вызовов модели",
+  labelNames: ["reason"],
+  registers: [register],
+});
+const tierCallsCounter = new Counter({
+  name: "tezis_model_tier_calls_total",
+  help: "Вызовы модели по тарифу standard/flex",
+  labelNames: ["route", "model", "tier", "status"],
+  registers: [register],
+});
+const limitRejectionsCounter = new Counter({
+  name: "tezis_limit_rejections_total",
+  help: "Отказы по лимитам пользователя и бюджету сервиса",
+  labelNames: ["reason"],
+  registers: [register],
+});
 const recentRequestsGauge = new Gauge({
   name: "tezis_recent_requests",
   help: "Запросы за последние 2 минуты",
@@ -166,13 +214,17 @@ const hourToolCallsGauge = new Gauge({
 });
 
 export const PRICING_SOURCE =
-  "OpenAI API pricing, проверено 2026-12-16: gpt-6-luna вход $0.10/1M, " +
-  "кэш-вход $0.01/1M, выход $0.50/1M; text-embedding-3-small $0.02/1M";
+  "OpenAI API pricing, проверено 2026-12-17: gpt-6-luna standard вход $0.10/1M, " +
+  "кэш-вход $0.01/1M, выход $0.50/1M; flex вход $0.05/1M, кэш-вход $0.005/1M, " +
+  "выход $0.25/1M; text-embedding-3-small $0.02/1M";
 
 export type Pricing = {
   inputPerMillionUsd: number;
   cachedInputPerMillionUsd: number;
   outputPerMillionUsd: number;
+  flexInputPerMillionUsd: number;
+  flexCachedInputPerMillionUsd: number;
+  flexOutputPerMillionUsd: number;
   embeddingPerMillionUsd: number;
 };
 
@@ -188,6 +240,9 @@ export function pricing(): Pricing {
     inputPerMillionUsd: envPrice("OPENAI_INPUT_USD_PER_MTOK", 0.1),
     cachedInputPerMillionUsd: envPrice("OPENAI_CACHED_INPUT_USD_PER_MTOK", 0.01),
     outputPerMillionUsd: envPrice("OPENAI_OUTPUT_USD_PER_MTOK", 0.5),
+    flexInputPerMillionUsd: envPrice("OPENAI_FLEX_INPUT_USD_PER_MTOK", 0.05),
+    flexCachedInputPerMillionUsd: envPrice("OPENAI_FLEX_CACHED_INPUT_USD_PER_MTOK", 0.005),
+    flexOutputPerMillionUsd: envPrice("OPENAI_FLEX_OUTPUT_USD_PER_MTOK", 0.25),
     embeddingPerMillionUsd: envPrice("OPENAI_EMBEDDING_USD_PER_MTOK", 0.02),
   };
 }
@@ -237,19 +292,39 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   };
 }
 
-export function computeCostUsd(usage: TokenUsage, kind: RequestKind): number {
+export function computeCostUsd(usage: TokenUsage, kind: RequestKind, tier: "standard" | "flex" = "standard"): number {
   const p = pricing();
   if (kind === "embedding") {
     return (usage.input_tokens * p.embeddingPerMillionUsd) / 1_000_000;
   }
   const cached = Math.min(usage.cached_tokens, usage.input_tokens);
   const uncached = usage.input_tokens - cached;
-  return (
-    (uncached * p.inputPerMillionUsd +
-      cached * p.cachedInputPerMillionUsd +
-      usage.output_tokens * p.outputPerMillionUsd) /
-    1_000_000
-  );
+  const inputRate = tier === "flex" ? p.flexInputPerMillionUsd : p.inputPerMillionUsd;
+  const cachedRate = tier === "flex" ? p.flexCachedInputPerMillionUsd : p.cachedInputPerMillionUsd;
+  const outputRate = tier === "flex" ? p.flexOutputPerMillionUsd : p.outputPerMillionUsd;
+  return (uncached * inputRate + cached * cachedRate + usage.output_tokens * outputRate) / 1_000_000;
+}
+
+export function recordCacheEvent(route: string, hit: boolean): void {
+  if (hit) cacheHitsCounter.inc({ route });
+  else cacheMissesCounter.inc({ route });
+}
+
+export function setQueueStats(active: number, waiting: number): void {
+  activeCallsGauge.set(active);
+  queueDepthGauge.set(waiting);
+}
+
+export function observeQueueWait(seconds: number): void {
+  queueWaitHistogram.observe(Math.max(0, seconds));
+}
+
+export function recordQueueRejected(reason: string): void {
+  queueRejectedCounter.inc({ reason });
+}
+
+export function recordLimitRejection(reason: string): void {
+  limitRejectionsCounter.inc({ reason });
 }
 
 let initPromise: Promise<void> | null = null;
@@ -409,6 +484,7 @@ export type ModelCallInput = {
   status?: "ok" | "error";
   retries?: number;
   error?: string;
+  tier?: "standard" | "flex";
 };
 
 export class RequestTracker {
@@ -424,6 +500,8 @@ export class RequestTracker {
   retries = 0;
   tools: ToolCall[] = [];
   cached = false;
+  cache?: "hit" | "miss";
+  tier?: "standard" | "flex" | "mixed";
   private finished = false;
 
   constructor(route: string, kind: RequestKind) {
@@ -437,15 +515,19 @@ export class RequestTracker {
     const usage = normalizeUsage(call.usage);
     const status = call.status || "ok";
     const retries = Math.max(0, Math.floor(call.retries || 0));
-    const cost = computeCostUsd(usage, this.kind);
+    const tier: "standard" | "flex" = call.tier === "flex" && this.kind !== "embedding" ? "flex" : "standard";
+    const cost = computeCostUsd(usage, this.kind, tier);
     const durationSeconds = Math.max(0, Number(call.durationMs) || 0) / 1000;
 
     this.tokens = addUsage(this.tokens, usage);
     this.cost_usd += cost;
     this.calls += 1;
     this.retries += retries;
+    if (!this.tier) this.tier = tier;
+    else if (this.tier !== tier) this.tier = "mixed";
 
     modelCalls.inc({ route: this.route, kind: this.kind, model, status });
+    tierCallsCounter.inc({ route: this.route, model, tier, status });
     if (usage.input_tokens) modelTokens.inc({ route: this.route, kind: this.kind, model, type: "input" }, usage.input_tokens);
     if (usage.cached_tokens) modelTokens.inc({ route: this.route, kind: this.kind, model, type: "cached_input" }, usage.cached_tokens);
     if (usage.output_tokens) modelTokens.inc({ route: this.route, kind: this.kind, model, type: "output" }, usage.output_tokens);
@@ -469,14 +551,15 @@ export class RequestTracker {
 
   async finish(
     status: "ok" | "error",
-    options: { httpStatus?: number; error?: string; cached?: boolean } = {},
+    options: { httpStatus?: number; error?: string; cached?: boolean; cache?: "hit" | "miss" } = {},
   ): Promise<RequestRecord> {
     if (this.finished) {
       const existing = records.find((item) => item.id === this.id);
       if (existing) return existing;
     }
     this.finished = true;
-    this.cached = Boolean(options.cached);
+    this.cached = options.cached !== undefined ? Boolean(options.cached) : options.cache === "hit";
+    if (options.cache) this.cache = options.cache;
     rollDay();
     daily.requests += 1;
     if (status === "error") daily.errors += 1;
@@ -498,6 +581,8 @@ export class RequestTracker {
       retries: this.retries,
       tools: this.tools,
       cached: this.cached,
+      ...(this.cache ? { cache: this.cache } : {}),
+      ...(this.tier ? { tier: this.tier } : {}),
     };
     if (options.error) record.error = String(options.error).slice(0, 200);
 

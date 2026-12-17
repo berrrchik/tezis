@@ -1,9 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+const dataDir = await mkdtemp(join(tmpdir(), "tezis-model-http-"));
+process.env.DATA_DIR = dataDir;
 process.env.MODEL_RETRY_DELAY_MS = "1";
+process.env.MODEL_MAX_CONCURRENT = "2";
 process.env.OPENAI_API_KEY = "test-key";
+process.env.DAILY_PAID_LIMIT = "10";
+process.env.OPS_DAILY_BUDGET_USD = "0.5";
 let calls = 0;
 const server = createServer((req, res) => {
   calls += 1;
@@ -46,4 +54,7 @@ test("postOpenAI does not retry 401 and returns safe error", async () => {
   assert.equal(calls, 1);
 });
 
-test.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+test.after(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await rm(dataDir, { recursive: true, force: true });
+});

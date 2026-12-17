@@ -1,5 +1,4 @@
 import { postOpenAI } from "../model-http.js";
-import { consumePaidCall } from "../usage.js";
 import {
   getRequests,
   RequestTracker,
@@ -11,7 +10,6 @@ import { buildSummary } from "./summary.js";
 
 const MOCK = process.env.MOCK_AI === "1";
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
-const DAILY_LIMIT = Number(process.env.DAILY_PAID_LIMIT || 5);
 const MAX_STEPS = 4;
 type Item = Record<string, unknown>;
 
@@ -19,8 +17,7 @@ export const OPS_TOOL_DEFS = [
   {
     type: "function",
     name: "get_summary",
-    description:
-      "Сводка состояния сервиса за период: расход, токены, ошибки, доля ошибок, повторы, инструменты, самые дорогие и медленные запросы, бюджет.",
+    description: "Сводка сервиса за период: расход, токены, ошибки, повторы, инструменты, топ запросов, бюджет.",
     parameters: {
       type: "object",
       properties: {
@@ -31,8 +28,7 @@ export const OPS_TOOL_DEFS = [
   {
     type: "function",
     name: "prom_query",
-    description:
-      "Запрос PromQL к API Prometheus. Возвращает до 25 сэмплов {metric, value}. Используй для проверки метрик, доли ошибок, p95, up и бюджета.",
+    description: "Запрос PromQL к Prometheus API; возвращает до 25 сэмплов {metric, value}.",
     parameters: {
       type: "object",
       properties: {
@@ -44,8 +40,7 @@ export const OPS_TOOL_DEFS = [
   {
     type: "function",
     name: "list_requests",
-    description:
-      "Список последних запросов с токенами, стоимостью, временем, инструментами, повторами и ошибками. Можно фильтровать только ошибки и сортировать.",
+    description: "Последние запросы с токенами, стоимостью, временем, инструментами и ошибками; фильтр только ошибки и сортировка.",
     parameters: {
       type: "object",
       properties: {
@@ -59,13 +54,12 @@ export const OPS_TOOL_DEFS = [
 ];
 
 const INSTRUCTIONS = [
-  "Ты агент-наблюдатель сервиса «Тезис» — библиотеки конспектов с AI-помощником.",
-  "Отвечай по-русски, кратко и только по данным инструментов. Не выдумывай числа, id и причины.",
-  "Сначала вызови get_summary за нужный период; если нужны детали, вызывай prom_query и list_requests.",
-  "При вопросе об ошибках обязательно проверь get_summary и list_requests с only_errors=true; укажи долю ошибок, маршрут, статус и текст ошибки.",
-  "Для бюджета используй дневной расход, бюджет и метрику tezis_daily_cost_usd / tezis_daily_budget_usd.",
-  "Если инструмент вернул ok:false, сообщи об ошибке инструмента и не придумывай результат.",
-  "Не раскрывай секреты и токены.",
+  "Ты агент-наблюдатель сервиса «Тезис».",
+  "Отвечай по-русски кратко и только по данным инструментов; не выдумывай числа и причины.",
+  "Сначала get_summary; для деталей — prom_query и list_requests.",
+  "При вопросе об ошибках проверь get_summary и list_requests с only_errors=true: доля, маршрут, статус, текст ошибки.",
+  "Бюджет — дневной расход/бюджет и tezis_daily_cost_usd / tezis_daily_budget_usd.",
+  "При ok:false сообщи об ошибке инструмента. Секреты не раскрывай.",
 ].join(" ");
 
 function textValue(value: unknown): string {
@@ -217,16 +211,6 @@ async function opsModelTurn(input: Item[], tracker: RequestTracker) {
     tracker.addModelCall({ model: "mock", usage: zeroUsage(), durationMs: Date.now() - started, status: "ok" });
     return turn;
   }
-  if (!process.env.OPENAI_API_KEY) {
-    const error = "Модель не настроена: нет OPENAI_API_KEY.";
-    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
-    throw new Error(error);
-  }
-  if (!(await consumePaidCall(DAILY_LIMIT))) {
-    const error = `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки.`;
-    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
-    throw new Error(error);
-  }
   const result = await postOpenAI(
     "/responses",
     {
@@ -249,6 +233,7 @@ async function opsModelTurn(input: Item[], tracker: RequestTracker) {
       status: "error",
       retries: result.retries,
       error: result.error,
+      tier: "standard",
     });
     throw new Error(result.error);
   }
@@ -265,6 +250,7 @@ async function opsModelTurn(input: Item[], tracker: RequestTracker) {
     durationMs: result.durationMs,
     status: "ok",
     retries: result.retries,
+    tier: "standard",
   });
   if (call) {
     let args: Record<string, unknown> = {};

@@ -186,6 +186,8 @@ type ToolCallLog = { name: string; args?: unknown; ok?: boolean; error?: string;
 type AssistantReply = {
   status: string;
   answer?: string;
+  error?: string;
+  cached?: boolean;
   conversation_id?: string;
   tool_calls?: ToolCallLog[];
   sources?: Array<{ id: string; title: string }>;
@@ -286,7 +288,7 @@ async function confirmPending(pendingId: string, approve: boolean): Promise<void
       body: JSON.stringify({ pending_id: pendingId, approve }),
     });
     const data = (await response.json()) as AssistantReply;
-    if (!response.ok) throw new Error(data.answer || `HTTP ${response.status}`);
+    if (!response.ok) throw new Error(data.error || data.answer || `HTTP ${response.status}`);
     addAssistantMessage("bot", data);
     if (data.status === "confirmation_required" && data.pending) showPending(data.pending);
   } catch (problem) {
@@ -315,7 +317,7 @@ async function sendAssistant(messageText?: string): Promise<void> {
       body: JSON.stringify({ message: value, conversation_id: conversationId }),
     });
     const data = (await response.json()) as AssistantReply;
-    if (!response.ok) throw new Error(data.answer || `HTTP ${response.status}`);
+    if (!response.ok) throw new Error(data.error || data.answer || `HTTP ${response.status}`);
     if (data.conversation_id) conversationId = data.conversation_id;
     addAssistantMessage("bot", data);
     if (data.status === "confirmation_required" && data.pending) showPending(data.pending);

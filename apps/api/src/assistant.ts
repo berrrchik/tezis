@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { TOOL_DEFS, MUTATING, executeTool, previewTool } from "./tools.js";
-import { consumePaidCall } from "./usage.js";
 import { postOpenAI } from "./model-http.js";
 import { RequestTracker, zeroUsage } from "./metrics.js";
 
@@ -10,7 +9,6 @@ const DATA_DIR = process.env.DATA_DIR || "./data";
 const FILE = join(DATA_DIR, "assistant.json");
 const MOCK = process.env.MOCK_AI === "1";
 const MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
-const DAILY_LIMIT = Number(process.env.DAILY_PAID_LIMIT || 5);
 const TTL_MS = Number(process.env.PENDING_TTL_MS || 5 * 60 * 1000);
 const MAX_STEPS = 6;
 
@@ -34,15 +32,11 @@ let state: State = { conversations: {}, pending: {} };
 let ready = false;
 
 const INSTRUCTIONS = [
-  "Ты AI-помощник внутри сервиса «Тезис» — библиотеки сохранённых конспектов.",
-  "Отвечай по-русски, кратко и по делу. Используй только инструменты и их результаты.",
-  "Сама выбирай инструмент и аргументы. Не выдумывай id, заголовки и числа.",
-  "Для поиска используй search_briefs (RAG), для перечисления — list_briefs, для подсчёта — count_briefs.",
-  "Если инструмент вернул ok:false, сообщи пользователю об ошибке и не придумывай результат.",
-  "Если данных не хватает (например, не указан конспект), задай уточняющий вопрос.",
-  "Изменяющие инструменты create_brief, update_brief, delete_brief требуют подтверждения пользователя.",
-  "Если пользователь явно просит изменить, создать или удалить конспект и параметры понятны, сразу вызывай нужный изменяющий инструмент: подтверждение запросит интерфейс. Не спрашивай подтверждение текстом вместо вызова инструмента.",
-  "В ответе указывай id конспектов, на которые опираешься.",
+  "Ты AI-помощник сервиса «Тезис» — библиотеки конспектов.",
+  "Отвечай по-русски кратко, только по результатам инструментов; не выдумывай id, заголовки и числа.",
+  "Сама выбирай инструмент: поиск — search_briefs, список — list_briefs, счёт — count_briefs, конспект — get_brief.",
+  "При ok:false сообщи об ошибке; если данных не хватает — уточни.",
+  "create/update/delete вызывай сразу при понятном запросе: подтверждение запросит интерфейс. Указывай id источников.",
 ].join(" ");
 
 async function load(): Promise<void> {
@@ -148,16 +142,6 @@ async function modelTurn(input: Item[], tracker: RequestTracker) {
     tracker.addModelCall({ model: "mock", usage: zeroUsage(), durationMs: Date.now() - started, status: "ok" });
     return turn;
   }
-  if (!process.env.OPENAI_API_KEY) {
-    const error = "Модель не настроена: нет OPENAI_API_KEY.";
-    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
-    throw new Error(error);
-  }
-  if (!(await consumePaidCall(DAILY_LIMIT))) {
-    const error = `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки.`;
-    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
-    throw new Error(error);
-  }
   const result = await postOpenAI(
     "/responses",
     {
@@ -180,6 +164,7 @@ async function modelTurn(input: Item[], tracker: RequestTracker) {
       status: "error",
       retries: result.retries,
       error: result.error,
+      tier: "standard",
     });
     throw new Error(result.error);
   }
@@ -196,6 +181,7 @@ async function modelTurn(input: Item[], tracker: RequestTracker) {
     durationMs: result.durationMs,
     status: "ok",
     retries: result.retries,
+    tier: "standard",
   });
   if (call) {
     let args: Record<string, unknown> = {};

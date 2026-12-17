@@ -207,6 +207,7 @@ test("real-mode retries, tokens, cost and errors are tracked without external ne
     OPENAI_BASE_URL: "http://127.0.0.1:19091/v1",
     MODEL_RETRY_DELAY_MS: "1",
     DAILY_PAID_LIMIT: "40",
+    CHEAP_MAX_CHARS: "0",
     OPS_TOKEN: "ops-test-token",
     OPS_DAILY_BUDGET_USD: "0.5",
   });

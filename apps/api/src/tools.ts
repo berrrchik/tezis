@@ -15,7 +15,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "search_briefs",
-    description: "RAG-поиск по сохранённым конспектам. Возвращает id, заголовок, фрагмент и оценку.",
+    description: "RAG-поиск по конспектам: id, заголовок, фрагмент.",
     parameters: {
       type: "object",
       properties: {
@@ -28,7 +28,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "list_briefs",
-    description: "Список конспектов с фильтром по дате создания (ISO).",
+    description: "Список конспектов с фильтром по дате (ISO).",
     parameters: {
       type: "object",
       properties: {
@@ -41,7 +41,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "count_briefs",
-    description: "Посчитать конспекты: все или содержащие слова запроса.",
+    description: "Посчитать все конспекты или содержащие слова запроса.",
     parameters: {
       type: "object",
       properties: { query: { type: "string" } },
@@ -50,7 +50,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "get_brief",
-    description: "Получить полный конспект по id.",
+    description: "Получить конспект по id.",
     parameters: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -60,7 +60,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "create_brief",
-    description: "Создать конспект в библиотеке. Требует подтверждения пользователя.",
+    description: "Создать конспект (после подтверждения).",
     parameters: {
       type: "object",
       properties: {
@@ -75,7 +75,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "update_brief",
-    description: "Изменить заголовок или резюме конспекта. Требует подтверждения.",
+    description: "Изменить заголовок/резюме (после подтверждения).",
     parameters: {
       type: "object",
       properties: {
@@ -89,7 +89,7 @@ export const TOOL_DEFS = [
   {
     type: "function",
     name: "delete_brief",
-    description: "Удалить конспект по id. Требует подтверждения.",
+    description: "Удалить конспект по id (после подтверждения).",
     parameters: {
       type: "object",
       properties: { id: { type: "string" } },

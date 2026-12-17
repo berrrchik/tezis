@@ -9,11 +9,22 @@ import {
   validateBriefRequest,
   type BriefResponse,
 } from "@tezis/contracts";
-import { consumePaidCall, usageToday } from "./usage.js";
-import { countBriefs, ensureBrief, seedFromCache } from "./library.js";
+import { usageToday } from "./usage.js";
+import { countBriefs, ensureBrief, libraryVersion, seedFromCache } from "./library.js";
 import { assistantChat, assistantConfirm } from "./assistant.js";
-import { postOpenAI } from "./model-http.js";
-import { initMetrics, startRequest, renderMetrics, getRequests, zeroUsage, type RequestTracker } from "./metrics.js";
+import { ModelError, postOpenAI } from "./model-http.js";
+import {
+  initMetrics,
+  startRequest,
+  renderMetrics,
+  getRequests,
+  getDailyTotals,
+  recordCacheEvent,
+  zeroUsage,
+  type RequestTracker,
+} from "./metrics.js";
+import { initCache, getCached, setCached, lookupCacheKey, normalizeLookupText } from "./cache.js";
+import { checkServiceBudget, reserveUserRequest, userDailyLimit } from "./limits.js";
 import { opsAsk } from "./ops/agent.js";
 import { buildSummary } from "./ops/summary.js";
 import { initOpsState, listOpsFeed, startOpsScheduler } from "./ops/service.js";
@@ -24,6 +35,10 @@ const MOCK = process.env.MOCK_AI === "1";
 const DATA_DIR = resolve(process.env.DATA_DIR || "./data");
 const CACHE_FILE = join(DATA_DIR, "cache.json");
 const DAILY_LIMIT = Number(process.env.DAILY_PAID_LIMIT || 5);
+const CHEAP_MAX_CHARS = Number(process.env.CHEAP_MAX_CHARS ?? 700);
+const CHEAP_SERVICE_TIER = (process.env.CHEAP_SERVICE_TIER || "flex").trim().toLowerCase();
+const ASSISTANT_CACHE_TTL_MS = Number(process.env.ASSISTANT_CACHE_TTL_MS || 300_000);
+const OPS_CACHE_TTL_MS = Number(process.env.OPS_CACHE_TTL_MS || 60_000);
 const WEB_DIR = resolve(import.meta.dirname, "../../web/dist");
 const MAX_BODY = 64 * 1024;
 const WINDOW_MS = 60_000;
@@ -117,11 +132,6 @@ async function callModel(text: string, tracker: RequestTracker): Promise<CachedB
     tracker.addModelCall({ model: "mock", usage: zeroUsage(), durationMs: 0, status: "ok" });
     return mockBrief(text);
   }
-  if (!process.env.OPENAI_API_KEY) {
-    const error = "Модель не настроена: нет OPENAI_API_KEY.";
-    tracker.addModelCall({ model: MODEL, usage: zeroUsage(), durationMs: 0, status: "error", error });
-    throw new Error(error);
-  }
 
   const schema = {
     type: "object",
@@ -134,69 +144,86 @@ async function callModel(text: string, tracker: RequestTracker): Promise<CachedB
     },
     required: ["title", "summary", "bullets", "actions"],
   };
+  const tiers: Array<"standard" | "flex"> = [];
+  if (CHEAP_MAX_CHARS > 0 && text.length <= CHEAP_MAX_CHARS && CHEAP_SERVICE_TIER === "flex") {
+    tiers.push("flex");
+  }
+  tiers.push("standard");
 
-  const result = await postOpenAI(
-    "/responses",
-    {
-      model: MODEL,
-      instructions:
-        "Ты редактор. Верни только JSON: title, summary, bullets (ровно 3), " +
-        "actions (ровно 3). Пиши по-русски, кратко, только по тексту. " +
-        "Не выдумывай факты, числа и имена.",
-      input: [{ role: "user", content: text }],
-      text: {
-        format: { type: "json_schema", name: "tezis_brief", strict: true, schema },
+  let lastError: Extract<Awaited<ReturnType<typeof postOpenAI>>, { ok: false }> | null = null;
+  for (const tier of tiers) {
+    const result = await postOpenAI(
+      "/responses",
+      {
+        model: MODEL,
+        instructions:
+          "Ты редактор. Верни только JSON: title, summary, bullets (ровно 3), " +
+          "actions (ровно 3). Пиши по-русски, кратко, только по тексту. " +
+          "Не выдумывай факты, числа и имена.",
+        input: [{ role: "user", content: text }],
+        text: {
+          format: { type: "json_schema", name: "tezis_brief", strict: true, schema },
+        },
+        max_output_tokens: 700,
+        reasoning: { effort: "low" },
+        store: false,
+        ...(tier === "flex" ? { service_tier: "flex" } : {}),
       },
-      max_output_tokens: 700,
-      reasoning: { effort: "low" },
-      store: false,
-    },
-    60_000,
-  );
-  if (!result.ok) {
+      60_000,
+    );
+    if (!result.ok) {
+      tracker.addModelCall({
+        model: MODEL,
+        usage: zeroUsage(),
+        durationMs: result.durationMs,
+        status: "error",
+        retries: result.retries,
+        error: result.error,
+        tier,
+      });
+      lastError = result;
+      const fallbackAllowed =
+        tier === "flex" &&
+        !["budget_exhausted", "global_limit", "queue_full", "queue_timeout", "not_configured"].includes(result.errorKind);
+      if (fallbackAllowed) continue;
+      throw new ModelError(result);
+    }
+    const payload = result.data as {
+      output_text?: string;
+      output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+      usage?: unknown;
+    };
     tracker.addModelCall({
       model: MODEL,
-      usage: zeroUsage(),
+      usage: payload.usage,
       durationMs: result.durationMs,
-      status: "error",
+      status: "ok",
       retries: result.retries,
-      error: result.error,
+      tier,
     });
-    throw new Error(result.error);
+    const raw = payload.output_text || (payload.output ?? [])
+      .flatMap((item) => item.content ?? [])
+      .filter((part) => part.type === "output_text" && typeof part.text === "string")
+      .map((part) => part.text as string)
+      .join("");
+    const data = extractJson(raw) as Record<string, unknown>;
+    if (
+      typeof data.title !== "string" ||
+      typeof data.summary !== "string" ||
+      !Array.isArray(data.bullets) ||
+      !Array.isArray(data.actions)
+    ) {
+      throw new Error("Модель вернула неполный JSON.");
+    }
+    return {
+      title: data.title.slice(0, 160),
+      summary: data.summary.slice(0, 1200),
+      bullets: data.bullets.slice(0, 3).map((line) => String(line).slice(0, 240)),
+      actions: data.actions.slice(0, 3).map((line) => String(line).slice(0, 240)),
+      model: MODEL,
+    };
   }
-  const payload = result.data as {
-    output_text?: string;
-    output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
-    usage?: unknown;
-  };
-  tracker.addModelCall({
-    model: MODEL,
-    usage: payload.usage,
-    durationMs: result.durationMs,
-    status: "ok",
-    retries: result.retries,
-  });
-  const raw = payload.output_text || (payload.output ?? [])
-    .flatMap((item) => item.content ?? [])
-    .filter((part) => part.type === "output_text" && typeof part.text === "string")
-    .map((part) => part.text as string)
-    .join("");
-  const data = extractJson(raw) as Record<string, unknown>;
-  if (
-    typeof data.title !== "string" ||
-    typeof data.summary !== "string" ||
-    !Array.isArray(data.bullets) ||
-    !Array.isArray(data.actions)
-  ) {
-    throw new Error("Модель вернула неполный JSON.");
-  }
-  return {
-    title: data.title.slice(0, 160),
-    summary: data.summary.slice(0, 1200),
-    bullets: data.bullets.slice(0, 3).map((line) => String(line).slice(0, 240)),
-    actions: data.actions.slice(0, 3).map((line) => String(line).slice(0, 240)),
-    model: MODEL,
-  };
+  throw new ModelError(lastError ?? { error: "Модель недоступна.", errorKind: "server_error", httpStatus: 503 });
 }
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -220,6 +247,62 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function setRetryAfter(res: ServerResponse, seconds?: number): void {
+  if (seconds && Number.isFinite(seconds)) res.setHeader("Retry-After", String(Math.max(1, Math.ceil(seconds))));
+}
+
+async function preflightPaidRequest(req: IncomingMessage, res: ServerResponse, tracker: RequestTracker): Promise<boolean> {
+  const budget = await checkServiceBudget();
+  if (!budget.ok) {
+    setRetryAfter(res, budget.retry_after);
+    await tracker.finish("error", { httpStatus: 429, error: budget.message });
+    json(res, 429, {
+      error: budget.message,
+      code: "service_budget",
+      budget_usd: budget.budget_usd,
+      spent_usd: budget.spent_usd,
+      retry_after: budget.retry_after,
+      reset_at: budget.reset_at,
+    });
+    return false;
+  }
+  const user = await reserveUserRequest(clientIp(req));
+  if (!user.ok) {
+    const error = `Дневной лимит запросов для пользователя исчерпан: ${user.limit} в сутки. Попробуйте после 00:00 UTC.`;
+    setRetryAfter(res, user.retry_after);
+    await tracker.finish("error", { httpStatus: 429, error });
+    json(res, 429, {
+      error,
+      code: "user_limit",
+      limit: user.limit,
+      remaining: 0,
+      retry_after: user.retry_after,
+      reset_at: user.reset_at,
+    });
+    return false;
+  }
+  return true;
+}
+
+function modelErrorResponse(res: ServerResponse, error: ModelError) {
+  const status =
+    error.kind === "budget_exhausted" || error.kind === "global_limit"
+      ? 429
+      : error.kind === "timeout"
+        ? 504
+        : error.kind === "queue_full" || error.kind === "queue_timeout" || error.kind === "not_configured"
+          ? 503
+          : 502;
+  const code =
+    error.kind === "timeout"
+      ? "model_timeout"
+      : error.kind === "budget_exhausted"
+        ? "service_budget"
+        : error.kind;
+  setRetryAfter(res, error.retryAfterSec);
+  return { status, code };
+}
+
 async function handleAssistant(
   req: IncomingMessage,
   res: ServerResponse,
@@ -231,23 +314,47 @@ async function handleAssistant(
   );
   try {
     const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    const message = String(data.message || "");
+    const conversationId =
+      typeof data.conversation_id === "string" && data.conversation_id.trim()
+        ? data.conversation_id.trim()
+        : undefined;
+    let cacheKey: string | null = null;
+    if (action === "chat" && !conversationId && message.trim() && message.length <= 2000) {
+      cacheKey = lookupCacheKey("assistant-chat", {
+        message: normalizeLookupText(message),
+        library: libraryVersion(),
+        model: MODEL,
+      });
+      const cached = await getCached<Record<string, unknown>>(cacheKey);
+      if (cached) {
+        recordCacheEvent("/api/assistant/chat", true);
+        await tracker.finish("ok", { httpStatus: 200, cached: true, cache: "hit" });
+        json(res, 200, { ...cached, cached: true });
+        return;
+      }
+      recordCacheEvent("/api/assistant/chat", false);
+    }
+    if (action === "chat" && message.trim() && message.length <= 2000) {
+      if (!(await preflightPaidRequest(req, res, tracker))) return;
+    }
     const result = action === "chat"
-      ? await assistantChat(
-          String(data.message || ""),
-          typeof data.conversation_id === "string" ? data.conversation_id : undefined,
-          tracker,
-        )
+      ? await assistantChat(message, conversationId, tracker)
       : await assistantConfirm(String(data.pending_id || ""), Boolean(data.approve), tracker);
+    if (action === "chat" && cacheKey && result.status === "answer") {
+      await setCached(cacheKey, result, ASSISTANT_CACHE_TTL_MS);
+    }
     const status = result.status === "error" ? "error" : "ok";
     await tracker.finish(status, {
       httpStatus: 200,
       ...(status === "error" ? { error: String((result as { answer?: string }).answer || "assistant error") } : {}),
+      ...(action === "chat" ? { cache: cacheKey ? "miss" : undefined } : {}),
     });
     json(res, 200, result);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Некорректный запрос.";
     await tracker.finish("error", { httpStatus: 400, error: message });
-    json(res, 400, { status: "error", answer: message });
+    json(res, 400, { status: "error", answer: message, error: message });
   }
 }
 
@@ -276,17 +383,14 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
   const cached = cache[key];
   if (cached) {
     await ensureBrief(key, cached.brief).catch(() => undefined);
+    recordCacheEvent("/api/brief", true);
     const response: BriefResponse = { id: randomUUID(), ...cached.brief, cached: true };
-    await tracker.finish("ok", { httpStatus: 200, cached: true });
+    await tracker.finish("ok", { httpStatus: 200, cached: true, cache: "hit" });
     json(res, 200, response);
     return;
   }
-  if (!MOCK && !(await consumePaidCall(DAILY_LIMIT))) {
-    const error = `Дневной лимит демо: ${DAILY_LIMIT} платных вызовов в сутки. Попробуйте завтра.`;
-    await tracker.finish("error", { httpStatus: 429, error });
-    json(res, 429, { error });
-    return;
-  }
+  recordCacheEvent("/api/brief", false);
+  if (!(await preflightPaidRequest(req, res, tracker))) return;
   try {
     const brief = await callModel(text, tracker);
     cache[key] = { at: Date.now(), brief };
@@ -298,12 +402,18 @@ async function handleBrief(req: IncomingMessage, res: ServerResponse): Promise<v
       cached: false,
     };
     if (!isBriefResponse(response)) throw new Error("Ответ не прошёл проверку.");
-    await tracker.finish("ok", { httpStatus: 200 });
+    await tracker.finish("ok", { httpStatus: 200, cached: false, cache: "miss" });
     json(res, 200, response);
   } catch (error) {
+    if (error instanceof ModelError) {
+      const { status, code } = modelErrorResponse(res, error);
+      await tracker.finish("error", { httpStatus: status, error: error.message });
+      json(res, status, { error: error.message, code });
+      return;
+    }
     const message = error instanceof Error ? error.message : "Неизвестная ошибка.";
     await tracker.finish("error", { httpStatus: 502, error: message });
-    json(res, 502, { error: message });
+    json(res, 502, { error: message, code: "model_error" });
   }
 }
 
@@ -392,12 +502,34 @@ async function handleOps(req: IncomingMessage, res: ServerResponse, url: URL): P
         return;
       }
       const data = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      const question = String(data.question || "");
       const tracker = await startRequest("/api/ops/ask", "ops");
-      const result = await opsAsk(String(data.question || ""), tracker);
+      let cacheKey: string | null = null;
+      if (question.trim() && question.length <= 1000) {
+        cacheKey = lookupCacheKey("ops-ask", { question: normalizeLookupText(question), model: MODEL });
+        const cached = await getCached<Record<string, unknown>>(cacheKey);
+        if (cached) {
+          recordCacheEvent("/api/ops/ask", true);
+          await tracker.finish("ok", { httpStatus: 200, cached: true, cache: "hit" });
+          json(res, 200, {
+            ...cached,
+            cached: true,
+            usage: { calls: 0, tokens: zeroUsage(), cost_usd: 0, retries: 0 },
+          });
+          return;
+        }
+        recordCacheEvent("/api/ops/ask", false);
+        if (!(await preflightPaidRequest(req, res, tracker))) return;
+      }
+      const result = await opsAsk(question, tracker);
+      if (cacheKey && result.status === "answer") {
+        await setCached(cacheKey, result, OPS_CACHE_TTL_MS);
+      }
       const status = result.status === "error" ? "error" : "ok";
       await tracker.finish(status, {
         httpStatus: 200,
         ...(status === "error" ? { error: result.answer } : {}),
+        ...(cacheKey ? { cache: "miss" } : {}),
       });
       json(res, 200, {
         ...result,
@@ -473,6 +605,7 @@ const server = createServer((req, res) => {
   if (url.pathname === "/api/health") {
     void (async () => {
       const current = await usageToday();
+      const daily = await getDailyTotals();
       json(res, 200, {
         ok: true,
         model: MOCK ? "mock" : MODEL,
@@ -481,6 +614,13 @@ const server = createServer((req, res) => {
         daily_limit: DAILY_LIMIT,
         used_today: current.count,
         remaining_today: MOCK ? null : Math.max(0, DAILY_LIMIT - current.count),
+        daily_budget_usd: daily.budget_usd,
+        spent_today_usd: daily.cost_usd,
+        user_daily_limit: userDailyLimit(),
+        queue_max: Math.max(1, Number(process.env.MODEL_MAX_CONCURRENT || 2)),
+        queue_size: Math.max(0, Number(process.env.MODEL_MAX_QUEUE || 2)),
+        model_timeout_ms: Number(process.env.MODEL_TIMEOUT_MS || 25000),
+        cache_ttl_sec: Math.round(ASSISTANT_CACHE_TTL_MS / 1000),
         library_count: await countBriefs(),
         uptime: Math.round(process.uptime()),
       });
@@ -515,6 +655,7 @@ const seeded = await seedFromCache(
   Object.entries(cache).map(([key, value]) => ({ key, brief: value.brief, at: value.at })),
 ).catch(() => 0);
 await initMetrics();
+await initCache();
 await initOpsState();
 startOpsScheduler();
 

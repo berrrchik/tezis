@@ -26,6 +26,11 @@ export type BriefRecord = BriefInput & {
 type Store = { briefs: BriefRecord[] };
 let store: Store = { briefs: [] };
 let ready = false;
+let version = 0;
+
+export function libraryVersion(): string {
+  return `v${version}`;
+}
 
 function content(record: BriefInput): string {
   return [record.title, record.summary, ...record.bullets, ...record.actions].join("\n");
@@ -95,7 +100,10 @@ export async function seedFromCache(
     });
     added += 1;
   }
-  if (added > 0) await persist();
+  if (added > 0) {
+    version += 1;
+    await persist();
+  }
   return added;
 }
 
@@ -113,6 +121,7 @@ export async function ensureBrief(sourceHash: string, brief: BriefInput): Promis
     vector: await embed(content(brief)),
   };
   store.briefs.push(record);
+  version += 1;
   await persist();
   return record;
 }
@@ -128,6 +137,7 @@ export async function createBrief(input: BriefInput): Promise<BriefRecord> {
     vector: await embed(content(input)),
   };
   store.briefs.push(record);
+  version += 1;
   await persist();
   return record;
 }
@@ -143,6 +153,7 @@ export async function updateBrief(
   if (patch.summary !== undefined) record.summary = patch.summary;
   record.updated_at = new Date().toISOString();
   record.vector = await embed(content(record));
+  version += 1;
   await persist();
   return record;
 }
@@ -152,6 +163,7 @@ export async function deleteBrief(id: string): Promise<boolean> {
   const index = store.briefs.findIndex((item) => item.id === id);
   if (index < 0) return false;
   store.briefs.splice(index, 1);
+  version += 1;
   await persist();
   return true;
 }
