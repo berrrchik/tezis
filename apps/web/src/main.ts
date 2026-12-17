@@ -71,6 +71,7 @@ function render(data: BriefResponse): void {
 async function submit(): Promise<void> {
   const value = text.value.trim();
   clearError();
+  result.hidden = true;
   if (value.length < LIMITS.minChars) {
     showError(`Нужно минимум ${LIMITS.minChars} символов.`);
     return;
