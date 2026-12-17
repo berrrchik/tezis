@@ -98,6 +98,7 @@ if (mode === "sequence") {
   result = { mode, started_at: startedAt, finished_at: new Date().toISOString(), text_length: text.length, requests };
 } else {
   const count = Math.max(2, Math.min(20, Math.floor(Number(options.count || 6))));
+  const nonce = options.nonce || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const barrier = { waiters: [] };
   const send = (name, text) =>
     new Promise((resolve) => {
@@ -121,11 +122,12 @@ if (mode === "sequence") {
       `Параллельный запрос номер ${index} к сервису Тезис для проверки очереди и устойчивости под нагрузкой. ` +
       "Нужно убедиться, что при одновременных обращениях сервис не теряет ответы: часть запросов " +
       "выполняется сразу, часть ждёт в очереди, а лишние получают понятное сообщение с кодом ошибки. " +
-      `Вариант текста ${index} сохраняет достаточную длину для проверки конспекта и метрик.`;
+      `Вариант текста ${index} сохраняет достаточную длину для проверки конспекта и метрик. ` +
+      `Метка запуска ${nonce}.`;
     calls.push(send(`parallel_${index}`, text));
   }
   const results = (await Promise.all(calls)).sort((a, b) => a.name.localeCompare(b.name));
-  result = { mode, started_at: startedAt, finished_at: new Date().toISOString(), count, results };
+  result = { mode, started_at: startedAt, finished_at: new Date().toISOString(), count, nonce, results };
 }
 result.after = await snapshot();
 
