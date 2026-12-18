@@ -229,6 +229,19 @@ export async function listBriefs(
     .slice(0, Math.max(1, Math.min(50, limit)));
 }
 
+export async function getAllBriefs(): Promise<BriefRecord[]> {
+  await load();
+  return store.briefs
+    .slice()
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+    .map((record) => ({
+      ...record,
+      bullets: [...(record.bullets || [])],
+      actions: [...(record.actions || [])],
+      vector: [...(record.vector || [])],
+    }));
+}
+
 export async function countBriefs(query?: string): Promise<number> {
   await load();
   if (!query) return store.briefs.length;

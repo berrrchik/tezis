@@ -89,6 +89,7 @@ async function submit(): Promise<void> {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     render(data as BriefResponse);
+    void loadMap(true);
     status.classList.remove("loading");
     status.textContent = `Готово за ${((Date.now() - started) / 1000).toFixed(1)} с`;
   } catch (problem) {
@@ -343,6 +344,859 @@ document.querySelectorAll<HTMLButtonElement>("[data-assistant-sample]").forEach(
     assistantInput.focus();
   });
 });
+
+// --- Карта знаний: темы, связи, поиск и маршрут между конспектами ---
+type LibraryMapNode = {
+  id: string;
+  title: string;
+  summary: string;
+  created_at: string;
+  updated_at: string;
+  cluster: number;
+  x: number;
+  y: number;
+  degree: number;
+  keywords: string[];
+};
+type LibraryMapEdge = {
+  from: string;
+  to: string;
+  similarity: number;
+  shared: string[];
+  same_cluster: boolean;
+};
+type LibraryMapCluster = { id: number; label: string; size: number; keywords: string[] };
+type LibraryMapInsight = {
+  kind: "bridge" | "pair" | "isolated" | "cluster";
+  text: string;
+  node_ids: string[];
+};
+type LibraryMapResponse = {
+  ok: boolean;
+  method: string;
+  stats: { briefs: number; edges: number; clusters: number; isolated: number };
+  nodes: LibraryMapNode[];
+  edges: LibraryMapEdge[];
+  clusters: LibraryMapCluster[];
+  insights: LibraryMapInsight[];
+  error?: string;
+};
+type MapPathEdge = { from: string; to: string; similarity: number; shared: string[] };
+type LibraryPathResponse = {
+  ok?: boolean;
+  found?: boolean;
+  from?: string;
+  to?: string;
+  nodes?: string[];
+  edges?: MapPathEdge[];
+  steps?: number;
+  message?: string;
+  error?: string;
+  code?: string;
+};
+type MapPathData = { nodes: string[]; edges: MapPathEdge[]; steps: number };
+
+const mapLoading = $<HTMLDivElement>("map-loading");
+const mapContent = $<HTMLDivElement>("map-content");
+const mapErrorBox = $<HTMLDivElement>("map-error-box");
+const mapError = $<HTMLParagraphElement>("map-error");
+const mapEmpty = $<HTMLParagraphElement>("map-empty");
+const mapRetry = $<HTMLButtonElement>("map-retry");
+const mapRefresh = $<HTMLButtonElement>("map-refresh");
+const mapBadge = $<HTMLSpanElement>("map-badge");
+const mapInsights = $<HTMLDivElement>("map-insights");
+const mapClusters = $<HTMLDivElement>("map-clusters");
+const mapSearch = $<HTMLInputElement>("map-search");
+const mapSearchStatus = $<HTMLParagraphElement>("map-search-status");
+const mapPathBox = $<HTMLDivElement>("map-path");
+const mapPathBtn = $<HTMLButtonElement>("map-path-btn");
+const mapStage = $<HTMLDivElement>("map-stage");
+const mapEdges = document.getElementById("map-edges") as unknown as SVGSVGElement;
+const mapNodesBox = $<HTMLDivElement>("map-nodes");
+const mapPanel = $<HTMLElement>("map-panel");
+const mapMethod = $<HTMLSpanElement>("map-method");
+const mapUpdated = $<HTMLSpanElement>("map-updated");
+
+type MapPhase = "loading" | "ready" | "empty" | "error";
+const mapState: {
+  phase: MapPhase;
+  map: LibraryMapResponse | null;
+  errorMessage: string;
+  selectedId: string | null;
+  cluster: number | null;
+  query: string;
+  highlight: Set<string>;
+  mode: "normal" | "path";
+  pathFrom: string | null;
+  pathTo: string | null;
+  path: MapPathData | null;
+  pathLoading: boolean;
+  pathNotFound: string | null;
+  pathError: string | null;
+  requestSeq: number;
+  pathSeq: number;
+} = {
+  phase: "loading",
+  map: null,
+  errorMessage: "",
+  selectedId: null,
+  cluster: null,
+  query: "",
+  highlight: new Set<string>(),
+  mode: "normal",
+  pathFrom: null,
+  pathTo: null,
+  path: null,
+  pathLoading: false,
+  pathNotFound: null,
+  pathError: null,
+  requestSeq: 0,
+  pathSeq: 0,
+};
+
+function pluralMap(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  return mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many;
+}
+
+function normalizeMapText(value: string): string {
+  return value.toLowerCase().replace(/ё/g, "е");
+}
+
+function mapNodeMatches(node: LibraryMapNode, query: string): boolean {
+  const tokens = normalizeMapText(query).trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const haystack = normalizeMapText([node.title, node.summary, ...node.keywords].join(" "));
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function mapEdgeKey(a: string, b: string): string {
+  return [a, b].sort().join("|");
+}
+
+function mapClusterColor(clusterId: number): number {
+  return (Math.max(0, clusterId) % 4) + 1;
+}
+
+function resetMapPath(): void {
+  mapState.mode = "normal";
+  mapState.pathFrom = null;
+  mapState.pathTo = null;
+  mapState.path = null;
+  mapState.pathLoading = false;
+  mapState.pathNotFound = null;
+  mapState.pathError = null;
+  mapState.pathSeq += 1;
+}
+
+function mapNodeById(id: string): LibraryMapNode | undefined {
+  return mapState.map?.nodes.find((node) => node.id === id);
+}
+
+function clearMapSearch(): void {
+  mapState.query = "";
+  mapSearch.value = "";
+}
+
+async function requestMapPath(from: string, to: string): Promise<void> {
+  const seq = ++mapState.pathSeq;
+  mapState.pathLoading = true;
+  mapState.path = null;
+  mapState.pathNotFound = null;
+  mapState.pathError = null;
+  renderMap();
+  try {
+    const response = await fetch(`/api/library/map/path?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    const data = (await response.json().catch(() => ({}))) as LibraryPathResponse;
+    if (seq !== mapState.pathSeq) return;
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (data.found && Array.isArray(data.nodes) && Array.isArray(data.edges)) {
+      mapState.path = { nodes: data.nodes, edges: data.edges, steps: Number(data.steps ?? data.edges.length) };
+      mapState.pathLoading = false;
+    } else {
+      mapState.pathLoading = false;
+      mapState.path = null;
+      mapState.pathNotFound = data.message || "Общих тем между конспектами не нашлось — попробуйте другую пару.";
+    }
+  } catch (problem) {
+    if (seq !== mapState.pathSeq) return;
+    mapState.pathLoading = false;
+    mapState.path = null;
+    mapState.pathNotFound = null;
+    mapState.pathError = problem instanceof Error ? problem.message : "Не удалось построить путь.";
+  }
+  renderMap();
+}
+
+function handleMapNodeClick(id: string): void {
+  if (mapState.phase !== "ready" || !mapState.map) return;
+  if (mapState.mode === "path") {
+    if (mapState.pathLoading) return;
+    if (!mapState.pathTo) {
+      if (id === mapState.pathFrom) return;
+      mapState.pathTo = id;
+      mapState.selectedId = id;
+      void requestMapPath(mapState.pathFrom as string, id);
+      return;
+    }
+    mapState.pathFrom = id;
+    mapState.pathTo = null;
+    mapState.path = null;
+    mapState.pathNotFound = null;
+    mapState.pathError = null;
+    mapState.pathSeq += 1;
+    mapState.pathLoading = false;
+    mapState.selectedId = id;
+    renderMap();
+    return;
+  }
+  mapState.selectedId = id;
+  mapState.highlight.clear();
+  renderMap();
+}
+
+function startMapPathFrom(id: string): void {
+  mapState.mode = "path";
+  mapState.pathFrom = id;
+  mapState.pathTo = null;
+  mapState.path = null;
+  mapState.pathLoading = false;
+  mapState.pathNotFound = null;
+  mapState.pathError = null;
+  mapState.pathSeq += 1;
+  mapState.selectedId = id;
+  mapState.highlight.clear();
+  clearMapSearch();
+  renderMap();
+}
+
+function renderMapStates(): void {
+  const phase = mapState.phase;
+  mapLoading.hidden = phase !== "loading";
+  mapErrorBox.hidden = phase !== "error";
+  mapEmpty.hidden = phase !== "empty";
+  mapContent.hidden = phase !== "ready";
+  if (phase === "loading") {
+    mapBadge.className = "badge";
+    mapBadge.textContent = "загрузка…";
+  } else if (phase === "error") {
+    mapBadge.className = "badge badge--error";
+    mapBadge.textContent = "ошибка";
+    mapError.textContent = `Не удалось загрузить карту знаний: ${mapState.errorMessage || "сервис недоступен."}`;
+  } else if (phase === "empty") {
+    mapBadge.className = "badge";
+    mapBadge.textContent = "0 конспектов";
+  } else if (mapState.map) {
+    const stats = mapState.map.stats;
+    mapBadge.className = "badge badge--ok";
+    mapBadge.textContent = `${stats.briefs} ${pluralMap(stats.briefs, "конспект", "конспекта", "конспектов")} · ${stats.clusters} ${pluralMap(stats.clusters, "тема", "темы", "тем")} · ${stats.edges} ${pluralMap(stats.edges, "связь", "связи", "связей")}`;
+  }
+}
+
+function renderMapInsights(): void {
+  if (!mapState.map) return;
+  mapInsights.replaceChildren();
+  if (!mapState.map.insights.length) {
+    mapInsights.hidden = true;
+    return;
+  }
+  mapInsights.hidden = false;
+  for (const item of mapState.map.insights) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `map-insight map-insight--${item.kind}`;
+    button.textContent = item.text;
+    button.addEventListener("click", () => {
+      const first = item.node_ids.find((id) => mapNodeById(id));
+      if (first) mapState.selectedId = first;
+      mapState.cluster = null;
+      mapState.highlight = new Set(item.node_ids);
+      clearMapSearch();
+      resetMapPath();
+      renderMap();
+    });
+    mapInsights.append(button);
+  }
+}
+
+function renderMapClusters(): void {
+  if (!mapState.map) return;
+  mapClusters.replaceChildren();
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "map-cluster" + (mapState.cluster === null ? " is-active" : "");
+  all.textContent = "Все темы";
+  all.addEventListener("click", () => {
+    mapState.cluster = null;
+    mapState.highlight.clear();
+    resetMapPath();
+    renderMap();
+  });
+  mapClusters.append(all);
+  for (const cluster of mapState.map.clusters) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "map-cluster" + (mapState.cluster === cluster.id ? " is-active" : "");
+    button.dataset.cluster = String(cluster.id);
+    const dot = document.createElement("span");
+    dot.className = "map-dot";
+    dot.dataset.color = String(mapClusterColor(cluster.id));
+    button.append(dot, document.createTextNode(`${cluster.label} · ${cluster.size}`));
+    button.addEventListener("click", () => {
+      mapState.cluster = mapState.cluster === cluster.id ? null : cluster.id;
+      mapState.highlight.clear();
+      const first = mapState.map?.nodes.find((node) => mapState.cluster === null || node.cluster === mapState.cluster);
+      if (first) mapState.selectedId = first.id;
+      resetMapPath();
+      renderMap();
+    });
+    mapClusters.append(button);
+  }
+}
+
+function renderMapSearchStatus(): void {
+  const query = mapState.query.trim();
+  if (!query || !mapState.map) {
+    mapSearchStatus.hidden = true;
+    mapSearchStatus.textContent = "";
+    return;
+  }
+  const found = mapState.map.nodes.filter((node) => mapNodeMatches(node, query)).length;
+  mapSearchStatus.hidden = false;
+  mapSearchStatus.textContent = found
+    ? `Поиск «${query}»: найдено ${found} ${pluralMap(found, "конспект", "конспекта", "конспектов")}`
+    : `Поиск «${query}»: ничего не найдено`;
+}
+
+function renderMapPathBox(): void {
+  mapPathBox.replaceChildren();
+  mapPathBox.hidden = mapState.mode !== "path";
+  mapPathBtn.classList.toggle("is-active", mapState.mode === "path");
+  mapPathBtn.textContent = mapState.mode === "path" ? "Отменить путь" : "Связать два конспекта";
+  if (mapState.mode !== "path") return;
+
+  const label = document.createElement("span");
+  label.className = "hint map-path-label";
+  if (mapState.pathLoading) {
+    label.textContent = "Ищу общий путь между конспектами…";
+  } else if (mapState.pathError) {
+    label.textContent = `Не удалось построить путь: ${mapState.pathError}`;
+  } else if (mapState.path) {
+    const steps = mapState.path.steps;
+    label.textContent = `Путь между конспектами · ${steps} ${pluralMap(steps, "шаг", "шага", "шагов")}`;
+  } else if (mapState.pathNotFound) {
+    label.textContent = `Путь: ${mapState.pathNotFound}`;
+  } else if (!mapState.pathFrom) {
+    label.textContent = "Путь: выберите первый конспект";
+  } else if (!mapState.pathTo) {
+    const fromNode = mapNodeById(mapState.pathFrom);
+    label.textContent = `Путь: от «${fromNode?.title || mapState.pathFrom}» выберите второй конспект`;
+  } else {
+    label.textContent = "Путь: выберите второй конспект";
+  }
+  mapPathBox.append(label);
+
+  if (mapState.path) {
+    const chain = document.createElement("div");
+    chain.className = "map-path-chain";
+    mapState.path.nodes.forEach((id, index) => {
+      if (index > 0) {
+        const arrow = document.createElement("span");
+        arrow.className = "map-path-arrow";
+        arrow.textContent = "→";
+        chain.append(arrow);
+      }
+      const node = mapNodeById(id);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "map-path-step";
+      button.textContent = node?.title || id;
+      button.addEventListener("click", () => {
+        mapState.selectedId = id;
+        resetMapPath();
+        renderMap();
+      });
+      chain.append(button);
+    });
+    mapPathBox.append(chain);
+
+    const sharedParts = mapState.path.edges.map((edge) => {
+      if (edge.shared.length) return edge.shared.slice(0, 2).join(", ");
+      return `${Math.round(edge.similarity * 100)}% близости`;
+    });
+    if (sharedParts.length) {
+      const shared = document.createElement("span");
+      shared.className = "hint map-path-shared";
+      shared.textContent = `общие темы на шагах: ${sharedParts.join(" · ")}`;
+      mapPathBox.append(shared);
+    }
+  }
+
+  if (mapState.pathError && mapState.pathFrom && mapState.pathTo) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn-sm";
+    retry.textContent = "Повторить";
+    retry.addEventListener("click", () => void requestMapPath(mapState.pathFrom as string, mapState.pathTo as string));
+    mapPathBox.append(retry);
+  }
+
+  const reset = document.createElement("button");
+  reset.type = "button";
+  reset.className = "btn-sm map-path-reset";
+  reset.textContent = "Сбросить путь";
+  reset.addEventListener("click", () => {
+    resetMapPath();
+    renderMap();
+  });
+  mapPathBox.append(reset);
+}
+
+function renderMapEdges(): void {
+  if (!mapState.map) return;
+  const nodes = new Map(mapState.map.nodes.map((node) => [node.id, node]));
+  const edgeMap = new Map<string, LibraryMapEdge>();
+  for (const edge of mapState.map.edges) edgeMap.set(mapEdgeKey(edge.from, edge.to), edge);
+  if (mapState.mode === "path" && mapState.path) {
+    for (const edge of mapState.path.edges) {
+      const key = mapEdgeKey(edge.from, edge.to);
+      if (edgeMap.has(key)) continue;
+      const a = nodes.get(edge.from);
+      const b = nodes.get(edge.to);
+      if (!a || !b) continue;
+      edgeMap.set(key, {
+        from: edge.from,
+        to: edge.to,
+        similarity: edge.similarity,
+        shared: edge.shared,
+        same_cluster: a.cluster === b.cluster,
+      });
+    }
+  }
+  const query = mapState.query.trim();
+  const matchIds = query ? new Set(mapState.map.nodes.filter((node) => mapNodeMatches(node, query)).map((node) => node.id)) : null;
+  const pathKeys = mapState.mode === "path" && mapState.path
+    ? new Set(mapState.path.edges.map((edge) => mapEdgeKey(edge.from, edge.to)))
+    : null;
+  const selectedId = mapState.selectedId;
+  const highlight = mapState.highlight;
+  mapEdges.replaceChildren();
+  for (const [key, edge] of edgeMap) {
+    const a = nodes.get(edge.from);
+    const b = nodes.get(edge.to);
+    if (!a || !b) continue;
+    const isPath = Boolean(pathKeys && pathKeys.has(key));
+    const pathMode = Boolean(pathKeys && pathKeys.size > 0);
+    const neighborSelected = Boolean(selectedId && (edge.from === selectedId || edge.to === selectedId));
+    const highlightedEdge = highlight.size > 0 && (highlight.has(edge.from) || highlight.has(edge.to));
+    const strong =
+      isPath ||
+      neighborSelected ||
+      (highlight.size > 1 && highlight.has(edge.from) && highlight.has(edge.to)) ||
+      Boolean(matchIds && (matchIds.has(edge.from) || matchIds.has(edge.to)));
+    const dimCluster = mapState.cluster !== null && a.cluster !== mapState.cluster && b.cluster !== mapState.cluster;
+    const dimQuery = Boolean(matchIds && !matchIds.has(edge.from) && !matchIds.has(edge.to));
+    const dim =
+      (pathMode && !isPath) ||
+      dimCluster ||
+      dimQuery ||
+      (!pathMode && !matchIds && highlight.size === 0 && mapState.cluster === null && !neighborSelected);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", String(a.x * 100));
+    line.setAttribute("y1", String(a.y * 100));
+    line.setAttribute("x2", String(b.x * 100));
+    line.setAttribute("y2", String(b.y * 100));
+    line.setAttribute("vector-effect", "non-scaling-stroke");
+    line.setAttribute("stroke-width", (isPath ? 2.6 : 1 + Math.min(1.6, edge.similarity * 2)).toFixed(2));
+    line.setAttribute("class", `map-edge${edge.same_cluster ? "" : " is-cross"}${strong ? " is-strong" : ""}${isPath ? " is-path" : ""}${dim ? " is-dim" : ""}`);
+    mapEdges.append(line);
+  }
+}
+
+type MapBox = { x: number; y: number; w: number; h: number };
+
+function estimateMapLabelBox(title: string): { w: number; h: number } {
+  const maxWidth = 112;
+  const charWidth = 5.9;
+  const words = title.split(/\s+/).filter(Boolean);
+  let lines = 1;
+  let current = 0;
+  let maxLine = 0;
+  for (const word of words) {
+    const wordWidth = word.length * charWidth;
+    if (wordWidth > maxWidth) {
+      if (current > 0) {
+        lines += 1;
+        maxLine = Math.max(maxLine, current);
+        current = 0;
+      }
+      const extra = Math.ceil(wordWidth / maxWidth) - 1;
+      lines += extra;
+      maxLine = maxWidth;
+      current = wordWidth - extra * maxWidth;
+      continue;
+    }
+    if (current > 0 && current + charWidth + wordWidth > maxWidth) {
+      lines += 1;
+      maxLine = Math.max(maxLine, current);
+      current = wordWidth;
+    } else {
+      current += (current > 0 ? charWidth : 0) + wordWidth;
+    }
+  }
+  maxLine = Math.max(maxLine, current);
+  const natural = words.reduce((sum, word, index) => sum + word.length * charWidth + (index > 0 ? charWidth : 0), 0);
+  const width = natural > maxWidth ? maxWidth : Math.min(maxWidth, Math.max(24, natural + 4));
+  return { w: width, h: lines * 13.4 + 2 };
+}
+
+function mapBoxOverlap(a: MapBox, b: MapBox): number {
+  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function placeMapLabels(nodes: LibraryMapNode[]): Map<string, MapBox> {
+  const width = mapStage.clientWidth || 644;
+  const height = mapStage.clientHeight || 520;
+  const placed: MapBox[] = [];
+  const result = new Map<string, MapBox>();
+  const obstacles = nodes.map((node) => ({
+    id: node.id,
+    box: { x: node.x * width - 14, y: node.y * height - 14, w: 28, h: 28 } as MapBox,
+  }));
+  const order = [...nodes].sort((a, b) =>
+    Number(b.id === mapState.selectedId) - Number(a.id === mapState.selectedId) ||
+    b.degree - a.degree ||
+    a.id.localeCompare(b.id),
+  );
+  for (const node of order) {
+    const { w, h } = estimateMapLabelBox(node.title);
+    const cx = node.x * width;
+    const cy = node.y * height;
+    const raw: Array<{ x: number; y: number; distance: number }> = [];
+    const verticalShifts = [0, -18, 18, -36, 36];
+    for (const shift of verticalShifts) {
+      raw.push({ x: cx + 25, y: cy - h / 2 + shift, distance: Math.abs(shift) + 8 });
+      raw.push({ x: cx - 25 - w, y: cy - h / 2 + shift, distance: Math.abs(shift) + 8 });
+      raw.push({ x: cx - w / 2, y: cy + 14 + shift, distance: Math.abs(shift) + 14 });
+      raw.push({ x: cx - w / 2, y: cy - h - 14 - shift, distance: Math.abs(shift) + 14 });
+      raw.push({ x: cx + 19, y: cy - h - 6 + shift, distance: Math.abs(shift) + 12 });
+      raw.push({ x: cx + 19, y: cy + 7 + shift, distance: Math.abs(shift) + 12 });
+      raw.push({ x: cx - 19 - w, y: cy - h - 6 + shift, distance: Math.abs(shift) + 12 });
+      raw.push({ x: cx - 19 - w, y: cy + 7 + shift, distance: Math.abs(shift) + 12 });
+    }
+    const horizontalShifts = [-34, 34, -68, 68];
+    for (const shift of horizontalShifts) {
+      raw.push({ x: cx - w / 2 + shift, y: cy + 14, distance: Math.abs(shift) + 16 });
+      raw.push({ x: cx - w / 2 + shift, y: cy - h - 14, distance: Math.abs(shift) + 16 });
+    }
+    let bestScore = Infinity;
+    let bestBox: MapBox = { x: 0, y: 0, w, h };
+    raw.forEach((point) => {
+      const x = Math.min(Math.max(point.x, 4), Math.max(4, width - w - 4));
+      const y = Math.min(Math.max(point.y, 4), Math.max(4, height - h - 4));
+      const box: MapBox = { x, y, w, h };
+      let score = Math.abs(x - point.x) + Math.abs(y - point.y);
+      score += point.distance * 0.25;
+      for (const other of placed) score += mapBoxOverlap(box, other) * 12;
+      for (const obstacle of obstacles) {
+        if (obstacle.id === node.id) continue;
+        score += mapBoxOverlap(box, obstacle.box) * 2;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestBox = box;
+      }
+    });
+    placed.push(bestBox);
+    result.set(node.id, bestBox);
+  }
+  return result;
+}
+
+function renderMapNodes(): void {
+  if (!mapState.map) return;
+  const query = mapState.query.trim();
+  const matchIds = query ? new Set(mapState.map.nodes.filter((node) => mapNodeMatches(node, query)).map((node) => node.id)) : null;
+  const pathSet = mapState.mode === "path" && mapState.path ? new Set(mapState.path.nodes) : null;
+  const pathMode = Boolean(pathSet && pathSet.size > 0);
+  const labelBoxes = placeMapLabels(mapState.map.nodes);
+  const stageWidth = mapStage.clientWidth || 644;
+  const stageHeight = mapStage.clientHeight || 520;
+  mapNodesBox.replaceChildren();
+  for (const node of mapState.map.nodes) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "map-node";
+    button.dataset.id = node.id;
+    button.dataset.color = String(mapClusterColor(node.cluster));
+    button.style.left = `${(node.x * 100).toFixed(2)}%`;
+    button.style.top = `${(node.y * 100).toFixed(2)}%`;
+    if (node.id === mapState.selectedId) button.classList.add("is-selected");
+    if ((matchIds && matchIds.has(node.id)) || (mapState.highlight.size > 0 && mapState.highlight.has(node.id))) {
+      button.classList.add("is-match");
+    }
+    if (
+      (mapState.cluster !== null && node.cluster !== mapState.cluster) ||
+      (matchIds && !matchIds.has(node.id)) ||
+      (pathMode && pathSet && !pathSet.has(node.id))
+    ) {
+      button.classList.add("is-muted");
+    }
+    if (mapState.mode === "path" && mapState.pathFrom === node.id) button.classList.add("is-path-start");
+    if (pathMode && pathSet && pathSet.has(node.id)) button.classList.add("is-path");
+    const cluster = mapState.map.clusters.find((item) => item.id === node.cluster);
+    button.setAttribute("aria-label", `${node.title} — тема ${cluster?.label || `тема ${node.cluster + 1}`}`);
+    button.setAttribute("aria-pressed", node.id === mapState.selectedId ? "true" : "false");
+    const dot = document.createElement("span");
+    dot.className = "map-node-dot";
+    const label = document.createElement("span");
+    label.className = "map-node-label";
+    label.textContent = node.title;
+    const labelBox = labelBoxes.get(node.id);
+    if (labelBox) {
+      label.style.left = `${(labelBox.x - node.x * stageWidth + 11).toFixed(1)}px`;
+      label.style.top = `${(labelBox.y - node.y * stageHeight + 11).toFixed(1)}px`;
+    }
+    button.append(dot, label);
+    button.addEventListener("click", () => handleMapNodeClick(node.id));
+    mapNodesBox.append(button);
+  }
+}
+
+function renderMapPanel(): void {
+  if (!mapState.map) return;
+  const nodes = new Map(mapState.map.nodes.map((node) => [node.id, node]));
+  const node = nodes.get(mapState.selectedId || "") || mapState.map.nodes[0];
+  if (!node) return;
+  const cluster = mapState.map.clusters.find((item) => item.id === node.cluster) || {
+    id: node.cluster,
+    label: `тема ${node.cluster + 1}`,
+    size: 1,
+    keywords: [],
+  };
+  mapPanel.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "map-panel-head";
+  const dot = document.createElement("span");
+  dot.className = "map-dot";
+  dot.dataset.color = String(mapClusterColor(node.cluster));
+  const chip = document.createElement("span");
+  chip.className = "map-cluster-chip";
+  chip.append(dot, document.createTextNode(`Тема: ${cluster.label}`));
+  head.append(chip);
+
+  const title = document.createElement("h3");
+  title.textContent = node.title;
+  const summary = document.createElement("p");
+  summary.className = "map-summary";
+  summary.textContent = node.summary || "Резюме не сохранено.";
+  const kwTitle = document.createElement("p");
+  kwTitle.className = "hint map-panel-label";
+  kwTitle.textContent = "Ключевые слова";
+  const kws = document.createElement("div");
+  kws.className = "map-keywords";
+  for (const keyword of node.keywords) {
+    const chipKeyword = document.createElement("span");
+    chipKeyword.className = "map-keyword";
+    chipKeyword.textContent = keyword;
+    kws.append(chipKeyword);
+  }
+  if (!node.keywords.length) {
+    const none = document.createElement("span");
+    none.className = "hint";
+    none.textContent = "пока нет";
+    kws.append(none);
+  }
+
+  const relatedTitle = document.createElement("p");
+  relatedTitle.className = "hint map-panel-label";
+  relatedTitle.textContent = "Связанные конспекты";
+  const related = document.createElement("div");
+  related.className = "map-related";
+  const links = mapState.map.edges
+    .filter((edge) => edge.from === node.id || edge.to === node.id)
+    .map((edge) => ({ edge, other: nodes.get(edge.from === node.id ? edge.to : edge.from) }))
+    .filter((item): item is { edge: LibraryMapEdge; other: LibraryMapNode } => Boolean(item.other))
+    .sort((a, b) => b.edge.similarity - a.edge.similarity || a.other.title.localeCompare(b.other.title));
+  if (!links.length) {
+    const none = document.createElement("p");
+    none.className = "hint";
+    none.textContent = "Связанных конспектов пока нет.";
+    related.append(none);
+  }
+  for (const { edge, other } of links) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "map-related-item";
+    const text = document.createElement("span");
+    text.className = "map-related-title";
+    const name = document.createElement("span");
+    name.textContent = other.title;
+    text.append(name);
+    if (edge.shared.length) {
+      const shared = document.createElement("span");
+      shared.className = "map-related-shared";
+      shared.textContent = `общие темы: ${edge.shared.slice(0, 3).join(", ")}`;
+      text.append(shared);
+    }
+    const score = document.createElement("span");
+    score.className = "map-related-score";
+    score.textContent = `${Math.round(edge.similarity * 100)}%`;
+    item.append(text, score);
+    item.addEventListener("click", () => {
+      if (mapState.mode === "path") {
+        handleMapNodeClick(other.id);
+        return;
+      }
+      mapState.selectedId = other.id;
+      mapState.highlight.clear();
+      renderMap();
+    });
+    related.append(item);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "map-panel-actions";
+  const route = document.createElement("button");
+  route.type = "button";
+  route.className = "btn-sm";
+  route.textContent = "Путь отсюда";
+  route.disabled = mapState.map.nodes.length < 2;
+  if (route.disabled) route.title = "Для пути нужны минимум два конспекта";
+  route.addEventListener("click", () => {
+    startMapPathFrom(node.id);
+    mapStage.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  const ask = document.createElement("button");
+  ask.type = "button";
+  ask.className = "btn-primary";
+  ask.textContent = "Спросить помощника";
+  ask.addEventListener("click", () => {
+    assistantInput.value = `Покажи конспект ${node.id}`;
+    const section = document.getElementById("assistant-section");
+    section?.scrollIntoView({ behavior: "smooth", block: "start" });
+    assistantInput.focus();
+  });
+  actions.append(route, ask);
+  mapPanel.append(head, title, summary, kwTitle, kws, relatedTitle, related, actions);
+}
+
+function renderMap(): void {
+  renderMapStates();
+  if (mapState.phase !== "ready" || !mapState.map) return;
+  renderMapInsights();
+  renderMapClusters();
+  renderMapSearchStatus();
+  renderMapPathBox();
+  renderMapEdges();
+  renderMapNodes();
+  renderMapPanel();
+  mapMethod.textContent = "Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная";
+  const stats = mapState.map.stats;
+  const parts = [
+    `${stats.briefs} ${pluralMap(stats.briefs, "конспект", "конспекта", "конспектов")}`,
+    `${stats.clusters} ${pluralMap(stats.clusters, "тема", "темы", "тем")}`,
+    `${stats.edges} ${pluralMap(stats.edges, "связь", "связи", "связей")}`,
+  ];
+  if (stats.isolated > 0) parts.push(`${stats.isolated} без связей`);
+  mapUpdated.textContent = parts.join(" · ");
+}
+
+async function loadMap(keepSelection = false): Promise<void> {
+  const seq = ++mapState.requestSeq;
+  mapRefresh.disabled = true;
+  if (!mapState.map || mapState.phase !== "ready") mapState.phase = "loading";
+  renderMap();
+  try {
+    const response = await fetch("/api/library/map");
+    const data = (await response.json().catch(() => ({}))) as LibraryMapResponse;
+    if (seq !== mapState.requestSeq) return;
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    if (!Array.isArray(data.nodes) || !Array.isArray(data.edges) || !Array.isArray(data.clusters) || !Array.isArray(data.insights)) {
+      throw new Error("Сервер вернул неполную карту.");
+    }
+    mapState.map = data;
+    mapState.errorMessage = "";
+    if (data.nodes.length === 0) {
+      mapState.phase = "empty";
+      mapState.selectedId = null;
+      mapState.cluster = null;
+    } else {
+      mapState.phase = "ready";
+      const keep = keepSelection && Boolean(mapState.selectedId) && data.nodes.some((node) => node.id === mapState.selectedId);
+      if (!keep) mapState.selectedId = data.nodes[0].id;
+      if (mapState.cluster !== null && !data.clusters.some((cluster) => cluster.id === mapState.cluster)) {
+        mapState.cluster = null;
+      }
+    }
+    if (mapState.mode === "path") resetMapPath();
+    mapState.highlight.clear();
+  } catch (problem) {
+    if (seq !== mapState.requestSeq) return;
+    mapState.phase = "error";
+    const raw = problem instanceof Error ? problem.message : "";
+    mapState.errorMessage = !raw || /failed to fetch|networkerror|load failed/i.test(raw)
+      ? "сервис недоступен или нет соединения."
+      : raw;
+  } finally {
+    if (seq === mapState.requestSeq) mapRefresh.disabled = false;
+  }
+  if (seq === mapState.requestSeq) renderMap();
+}
+
+mapRefresh.addEventListener("click", () => {
+  if (!mapRefresh.disabled) void loadMap(true);
+});
+mapRetry.addEventListener("click", () => void loadMap(false));
+mapSearch.addEventListener("input", () => {
+  mapState.query = mapSearch.value;
+  mapState.highlight.clear();
+  renderMap();
+});
+mapSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    clearMapSearch();
+    renderMap();
+    return;
+  }
+  if (event.key === "Enter" && mapState.map) {
+    const first = mapState.map.nodes.find((node) => mapNodeMatches(node, mapState.query));
+    if (first) {
+      mapState.selectedId = first.id;
+      mapState.cluster = null;
+      mapState.highlight.clear();
+      resetMapPath();
+      renderMap();
+    }
+  }
+});
+mapPathBtn.addEventListener("click", () => {
+  if (!mapState.map || mapState.phase !== "ready") return;
+  if (mapState.mode === "path") {
+    resetMapPath();
+    renderMap();
+    return;
+  }
+  if (!mapState.map.nodes.length) return;
+  const from = mapState.selectedId || mapState.map.nodes[0].id;
+  startMapPathFrom(from);
+});
+window.addEventListener("resize", () => {
+  if (mapState.phase === "ready") renderMapNodes();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || mapState.mode !== "path") return;
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  resetMapPath();
+  renderMap();
+});
+
+void loadMap(false);
+
 
 // --- Наблюдатель: метрики, вопросы агенту и лента сводок ---
 type OpsSummary = {

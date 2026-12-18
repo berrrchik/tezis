@@ -10,7 +10,8 @@ import {
   type BriefResponse,
 } from "@tezis/contracts";
 import { usageToday } from "./usage.js";
-import { countBriefs, ensureBrief, libraryVersion, seedFromCache } from "./library.js";
+import { countBriefs, ensureBrief, getAllBriefs, libraryVersion, seedFromCache } from "./library.js";
+import { buildLibraryMap, findLibraryPath } from "./library-map.js";
 import { assistantChat, assistantConfirm } from "./assistant.js";
 import { ModelError, postOpenAI } from "./model-http.js";
 import {
@@ -592,6 +593,30 @@ async function serveStatic(pathname: string, res: ServerResponse): Promise<void>
   }
 }
 
+async function handleLibraryMap(res: ServerResponse, url: URL): Promise<void> {
+  try {
+    const briefs = await getAllBriefs();
+    if (url.pathname === "/api/library/map/path") {
+      const from = (url.searchParams.get("from") || "").trim();
+      const to = (url.searchParams.get("to") || "").trim();
+      if (!from || !to) {
+        json(res, 400, { error: "Нужны параметры from и to.", code: "missing_params" });
+        return;
+      }
+      const result = findLibraryPath(briefs, from, to);
+      if (result.code === "brief_not_found") {
+        json(res, 404, { error: "Конспект не найден.", code: "brief_not_found" });
+        return;
+      }
+      json(res, 200, { ok: true, ...result });
+      return;
+    }
+    json(res, 200, { ok: true, ...buildLibraryMap(briefs) });
+  } catch {
+    json(res, 500, { error: "Не удалось собрать карту знаний.", code: "map_error" });
+  }
+}
+
 const server = createServer((req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   if (url.pathname === "/metrics") {
@@ -608,6 +633,14 @@ const server = createServer((req, res) => {
         res.end(rendered.body);
       })
       .catch(() => json(res, 500, { error: "Метрики недоступны." }));
+    return;
+  }
+  if (url.pathname === "/api/library/map" || url.pathname === "/api/library/map/path") {
+    if (req.method !== "GET") {
+      json(res, 405, { error: "Метод не разрешён.", code: "method_not_allowed" });
+      return;
+    }
+    void handleLibraryMap(res, url);
     return;
   }
   if (url.pathname.startsWith("/api/ops/")) {

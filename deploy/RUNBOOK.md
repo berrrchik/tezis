@@ -148,6 +148,9 @@ GF_SERVER_ROOT_URL=https://<domain>/grafana/
 
 ```bash
 curl -fsS https://<domain>/api/health
+curl -fsS https://<domain>/api/library/map
+curl -fsS 'https://<domain>/api/library/map/path?from=<id>&to=<id>'
+
 curl -fsS -X POST -H 'Content-Type: application/json' \
   -d '{"text":"..."}' https://<domain>/api/brief
 ```

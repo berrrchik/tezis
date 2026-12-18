@@ -62,6 +62,67 @@
       </div>
     </section>
 
+    <section class="card map-card" id="knowledge-map" aria-labelledby="map-title">
+      <div class="card-head map-head">
+        <div>
+          <p class="hint">Библиотека как граф</p>
+          <h2 id="map-title">Карта знаний</h2>
+          <p class="hint map-subtitle">Темы, связи и маршрут между конспектами: видно, что с чем связано и как одна мысль ведёт к другой.</p>
+        </div>
+        <div class="map-head-side">
+          <span class="badge" id="map-badge">загрузка…</span>
+          <button type="button" class="btn-sm" id="map-refresh">Обновить</button>
+        </div>
+      </div>
+
+      <div class="map-state" id="map-loading">
+        <span class="loading">Собираю карту знаний…</span>
+      </div>
+
+      <div class="map-error-box" id="map-error-box" hidden>
+        <p class="error-note" id="map-error"></p>
+        <div class="actions">
+          <button type="button" class="btn-sm" id="map-retry">Повторить</button>
+        </div>
+      </div>
+
+      <p class="empty-state" id="map-empty" hidden>Библиотека пуста — сделайте первый конспект, и карта появится.</p>
+
+      <div id="map-content" hidden>
+        <div class="map-insights" id="map-insights" aria-label="Наблюдения по карте"></div>
+
+        <div class="map-toolbar">
+          <div class="map-clusters-wrap">
+            <span class="hint">Темы:</span>
+            <div class="map-clusters" id="map-clusters" role="group" aria-label="Фильтр по темам"></div>
+          </div>
+          <div class="map-tools">
+            <label class="map-search">
+              <span class="hint">Поиск по карте</span>
+              <input id="map-search" type="search" placeholder="Например: RAG" autocomplete="off" maxlength="100" />
+            </label>
+            <button type="button" class="btn-sm" id="map-path-btn">Связать два конспекта</button>
+          </div>
+        </div>
+        <p class="hint map-search-status" id="map-search-status" hidden></p>
+
+        <div class="map-path" id="map-path" hidden></div>
+
+        <div class="map-layout">
+          <div class="map-stage" id="map-stage" aria-label="Граф связей конспектов">
+            <svg class="map-edges" id="map-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+            <div class="map-nodes" id="map-nodes"></div>
+          </div>
+          <aside class="map-panel" id="map-panel" aria-live="polite"></aside>
+        </div>
+
+        <div class="map-foot">
+          <span class="hint" id="map-method">Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная</span>
+          <span class="hint" id="map-updated"></span>
+        </div>
+      </div>
+    </section>
+
     <section class="card" id="assistant-section">
       <div class="card-head">
         <div>
