@@ -374,7 +374,15 @@ type LibraryMapInsight = {
 type LibraryMapResponse = {
   ok: boolean;
   method: string;
-  stats: { briefs: number; edges: number; clusters: number; isolated: number };
+  stats: {
+    briefs: number;
+    edges: number;
+    clusters: number;
+    isolated: number;
+    embeddings_ready?: boolean;
+    embeddings_vectors?: number;
+    embeddings_total?: number;
+  };
   nodes: LibraryMapNode[];
   edges: LibraryMapEdge[];
   clusters: LibraryMapCluster[];
@@ -1102,8 +1110,14 @@ function renderMap(): void {
   renderMapEdges();
   renderMapNodes();
   renderMapPanel();
-  mapMethod.textContent = "Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная";
   const stats = mapState.map.stats;
+  if (mapState.map.method.includes("hybrid")) {
+    mapMethod.textContent = "Связи: TF-IDF + эмбеддинги RAG (гибрид) · раскладка детерминированная";
+  } else if ((stats.embeddings_total || 0) > 0 && (stats.embeddings_vectors || 0) < (stats.embeddings_total || 0)) {
+    mapMethod.textContent = `Связи: TF-IDF · эмбеддинги RAG ${stats.embeddings_vectors || 0}/${stats.embeddings_total || 0} — карта на общих словах`;
+  } else {
+    mapMethod.textContent = "Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная";
+  }
   const parts = [
     `${stats.briefs} ${pluralMap(stats.briefs, "конспект", "конспекта", "конспектов")}`,
     `${stats.clusters} ${pluralMap(stats.clusters, "тема", "темы", "тем")}`,

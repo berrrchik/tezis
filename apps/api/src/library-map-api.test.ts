@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,8 +21,11 @@ const TEXT_QUEUE = (
   "из кэша. Лимиты и очередь не тратят контекст модели без нужды."
 );
 
-async function startServer(port: number) {
+async function startServer(port: number, library?: unknown) {
   const dataDir = await mkdtemp(join(tmpdir(), "tezis-map-api-"));
+  if (library !== undefined) {
+    await writeFile(join(dataDir, "library.json"), JSON.stringify(library), "utf8");
+  }
   const child = spawn(process.execPath, ["dist/server.js"], {
     cwd: process.cwd(),
     env: {
@@ -70,6 +73,8 @@ test("library map API handles empty library, modes and validation", async () => 
     const emptyBody = await empty.json();
     assert.equal(emptyBody.ok, true);
     assert.equal(emptyBody.stats.briefs, 0);
+    assert.equal(emptyBody.stats.embeddings_ready, false);
+    assert.equal(emptyBody.stats.embeddings_total, 0);
     assert.deepEqual(emptyBody.nodes, []);
     assert.deepEqual(emptyBody.edges, []);
     assert.deepEqual(emptyBody.insights, []);
@@ -155,6 +160,51 @@ test("library map API builds map, path and does not touch model requests", async
     const summaryAfter = await fetch(app.base + "/api/ops/summary?minutes=60").then((r) => r.json());
     assert.equal(summaryAfter.requests, summaryBefore.requests);
     assert.equal(summaryAfter.cost_usd, summaryBefore.cost_usd);
+  } finally {
+    await app.close();
+  }
+});
+
+
+test("library map API uses embeddings in hybrid mode when vectors are complete", async () => {
+  const library = {
+    briefs: [
+      {
+        id: "br_h1", title: "Alpha", summary: "alphaalpha uniqueone",
+        bullets: ["alphabullet"], actions: ["alphaaction"],
+        created_at: "2026-12-18T10:00:00.000Z", updated_at: "2026-12-18T10:00:00.000Z",
+        vector: [1, 0, 0, 0],
+      },
+      {
+        id: "br_h2", title: "Beta", summary: "betabeta uniquetwo",
+        bullets: ["betabullet"], actions: ["betaaction"],
+        created_at: "2026-12-18T10:01:00.000Z", updated_at: "2026-12-18T10:01:00.000Z",
+        vector: [0.99, 0.05, 0, 0],
+      },
+      {
+        id: "br_h3", title: "Gamma", summary: "gammagamma uniquethree",
+        bullets: ["gammabullet"], actions: ["gammaaction"],
+        created_at: "2026-12-18T10:02:00.000Z", updated_at: "2026-12-18T10:02:00.000Z",
+        vector: [0, 1, 0, 0],
+      },
+    ],
+  };
+  const app = await startServer(18212, library);
+  try {
+    const map = await fetch(app.base + "/api/library/map").then((r) => r.json());
+    assert.equal(map.method, "hybrid-tfidf-embeddings/deterministic-layout");
+    assert.equal(map.stats.embeddings_ready, true);
+    assert.equal(map.stats.embeddings_vectors, 3);
+    assert.equal(map.stats.embeddings_total, 3);
+    const edge = map.edges.find((item: { from: string; to: string }) =>
+      (item.from === "br_h1" && item.to === "br_h2") || (item.from === "br_h2" && item.to === "br_h1"));
+    assert.ok(edge);
+    assert.ok(edge.similarity > 0.6);
+    const path = await fetch(app.base + "/api/library/map/path?from=br_h1&to=br_h2").then((r) => r.json());
+    assert.equal(path.found, true);
+    assert.equal(path.steps, 1);
+    assert.ok(path.edges[0].similarity > 0.6);
+    assert.equal(path.edges[0].shared.length, 0);
   } finally {
     await app.close();
   }

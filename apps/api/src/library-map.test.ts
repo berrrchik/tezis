@@ -184,3 +184,55 @@ test("case, punctuation and ё normalize deterministically", () => {
   assert.deepEqual(upperMap.nodes.map((n) => [n.id, n.cluster, n.x, n.y]), lower.nodes.map((n) => [n.id, n.cluster, n.x, n.y]));
   assert.deepEqual(upperMap.edges, lower.edges);
 });
+
+
+test("hybrid mode uses embeddings when vectors are complete", () => {
+  const docs: BriefRecord[] = [
+    { ...brief("br_a1", "Alpha", "alphaalpha zzzone", ["alphabullet"], ["alphaaction"], "2026-12-18T10:00:00.000Z"), vector: [1, 0, 0, 0] },
+    { ...brief("br_a2", "Beta", "betabeta zzztwo", ["betabullet"], ["betaaction"], "2026-12-18T10:01:00.000Z"), vector: [0.98, 0.15, 0, 0] },
+    { ...brief("br_a3", "Gamma", "gammagamma zzzthree", ["gammabullet"], ["gammaaction"], "2026-12-18T10:02:00.000Z"), vector: [0, 1, 0, 0] },
+    { ...brief("br_a4", "Delta", "deltadelta zzzfour", ["deltabullet"], ["deltaaction"], "2026-12-18T10:03:00.000Z"), vector: [0, 0, 1, 0] },
+  ];
+  const map = buildLibraryMap(docs);
+  assert.equal(map.method, "hybrid-tfidf-embeddings/deterministic-layout");
+  assert.equal(map.stats.embeddings_ready, true);
+  assert.equal(map.stats.embeddings_vectors, 4);
+  assert.equal(map.stats.embeddings_total, 4);
+  const edge = map.edges.find((item) => (item.from === "br_a1" && item.to === "br_a2") || (item.from === "br_a2" && item.to === "br_a1"));
+  assert.ok(edge, "semantic neighbours должны быть связаны, даже без общих слов");
+  assert.ok(edge.similarity > 0.6 && edge.similarity <= 1, `similarity=${edge?.similarity}`);
+  assert.deepEqual(edge.shared, []);
+  const byId = new Map(map.nodes.map((node) => [node.id, node]));
+  assert.equal(byId.get("br_a1")?.cluster, byId.get("br_a2")?.cluster);
+  assert.notEqual(byId.get("br_a1")?.cluster, byId.get("br_a3")?.cluster);
+  const path = findLibraryPath(docs, "br_a1", "br_a2");
+  assert.equal(path.found, true);
+  assert.deepEqual(path.nodes, ["br_a1", "br_a2"]);
+  assert.equal(path.steps, 1);
+  assert.ok((path.edges[0]?.similarity || 0) > 0.6);
+  const noPath = findLibraryPath(docs, "br_a1", "br_a4");
+  assert.equal(noPath.found, false);
+  assert.match(noPath.message || "", /не нашлось/i);
+  assert.deepEqual(buildLibraryMap([...docs].reverse()), map);
+});
+
+test("incomplete or inconsistent embeddings fall back to lexical map", () => {
+  const partial = RECORDS.map((record, index) => ({ ...record, vector: index === 0 ? [1, 0, 0] : [] }));
+  const lexical = buildLibraryMap(RECORDS);
+  const fallback = buildLibraryMap(partial);
+  assert.equal(fallback.method, "tfidf-cosine/deterministic-layout");
+  assert.equal(fallback.stats.embeddings_ready, false);
+  assert.equal(fallback.stats.embeddings_vectors, 1);
+  assert.equal(fallback.stats.embeddings_total, RECORDS.length);
+  assert.deepEqual(fallback.nodes, lexical.nodes);
+  assert.deepEqual(fallback.edges, lexical.edges);
+  assert.deepEqual(fallback.clusters, lexical.clusters);
+  assert.deepEqual(fallback.insights, lexical.insights);
+
+  const inconsistent = RECORDS.map((record, index) => ({
+    ...record,
+    vector: index === 0 ? [1, 0, 0] : index === 1 ? [1, 0, 0, 0] : [],
+  }));
+  assert.equal(buildLibraryMap(inconsistent).stats.embeddings_ready, false);
+  assert.equal(buildLibraryMap(inconsistent).method, "tfidf-cosine/deterministic-layout");
+});

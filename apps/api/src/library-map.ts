@@ -45,6 +45,9 @@ export type LibraryMap = {
     edges: number;
     clusters: number;
     isolated: number;
+    embeddings_ready: boolean;
+    embeddings_vectors: number;
+    embeddings_total: number;
   };
   nodes: MapNode[];
   edges: MapEdge[];
@@ -119,8 +122,10 @@ const MIN_EDGE_SIMILARITY = 0.04;
 const TOP_NEIGHBORS = 2;
 const MAX_INSIGHTS = 3;
 const MAX_SHARED = 3;
+const SEMANTIC_WEIGHT = 0.65;
 
-const METHOD = "tfidf-cosine/deterministic-layout";
+const METHOD_LEXICAL = "tfidf-cosine/deterministic-layout";
+const METHOD_HYBRID = "hybrid-tfidf-embeddings/deterministic-layout";
 
 type Doc = {
   record: BriefRecord;
@@ -288,6 +293,168 @@ function sharedTerms(a: Doc, b: Doc, limit = MAX_SHARED): string[] {
 
 function round4(value: number): number {
   return Math.round(value * 10_000) / 10_000;
+}
+
+function normalizedEmbedding(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length < 2) return null;
+  const out: number[] = [];
+  let norm = 0;
+  for (const item of value) {
+    if (typeof item !== "number" || !Number.isFinite(item)) return null;
+    out.push(item);
+    norm += item * item;
+  }
+  if (!(norm > 0)) return null;
+  const length = Math.sqrt(norm);
+  return out.map((item) => item / length);
+}
+
+function dotProduct(a: number[], b: number[]): number {
+  if (a.length !== b.length) return 0;
+  let sum = 0;
+  for (let index = 0; index < a.length; index += 1) sum += a[index] * b[index];
+  return sum;
+}
+
+type PreparedModel = {
+  docs: Doc[];
+  lexical: number[][];
+  similarity: number[][];
+  semanticReady: boolean;
+  embeddingsVectors: number;
+  embeddingsTotal: number;
+};
+
+function prepareModel(records: BriefRecord[]): PreparedModel {
+  const sorted = [...records].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  const docs = buildDocs(sorted);
+  const n = docs.length;
+  const lexical = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  for (let i = 0; i < n; i += 1) {
+    lexical[i][i] = 1;
+    for (let j = i + 1; j < n; j += 1) {
+      const similarity = cosineMaps(docs[i].weights, docs[j].weights);
+      lexical[i][j] = similarity;
+      lexical[j][i] = similarity;
+    }
+  }
+  const embeddings = docs.map((doc) => normalizedEmbedding(doc.record.vector));
+  const embeddingsVectors = embeddings.filter((item) => item !== null).length;
+  const dimensions = new Set(embeddings.filter((item): item is number[] => item !== null).map((item) => item.length));
+  const semanticReady = n > 0 && embeddingsVectors === n && dimensions.size === 1;
+  const similarity = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  for (let i = 0; i < n; i += 1) {
+    similarity[i][i] = 1;
+    for (let j = i + 1; j < n; j += 1) {
+      let value = lexical[i][j];
+      if (semanticReady) {
+        const sem = Math.max(0, Math.min(1, dotProduct(embeddings[i] as number[], embeddings[j] as number[])));
+        value = SEMANTIC_WEIGHT * sem + (1 - SEMANTIC_WEIGHT) * lexical[i][j];
+      }
+      similarity[i][j] = value;
+      similarity[j][i] = value;
+    }
+  }
+  return {
+    docs,
+    lexical,
+    similarity,
+    semanticReady,
+    embeddingsVectors,
+    embeddingsTotal: n,
+  };
+}
+
+function clusterCenters(docs: Doc[], groups: number[][]): Array<Map<string, number>> {
+  return groups.map((members) => {
+    const sum = new Map<string, number>();
+    for (const docIndex of members) {
+      for (const [stem, weight] of docs[docIndex].weights) {
+        sum.set(stem, (sum.get(stem) || 0) + weight);
+      }
+    }
+    return sum;
+  });
+}
+
+function clusterDocsBySimilarity(
+  docs: Doc[],
+  similarity: number[][],
+): { assignments: number[]; groups: number[][] } {
+  const n = docs.length;
+  if (!n) return { assignments: [], groups: [] };
+  const k = Math.min(6, Math.max(1, Math.round(Math.sqrt(n))));
+  const medoids: number[] = [0];
+  const used = new Set<number>([0]);
+  while (medoids.length < k) {
+    let bestIndex = -1;
+    let bestDistance = -1;
+    for (let index = 0; index < n; index += 1) {
+      if (used.has(index)) continue;
+      let nearest = 1;
+      for (const medoid of medoids) nearest = Math.min(nearest, 1 - similarity[index][medoid]);
+      if (nearest > bestDistance + 1e-12) {
+        bestDistance = nearest;
+        bestIndex = index;
+      }
+    }
+    if (bestIndex < 0 || bestDistance <= 1e-9) break;
+    used.add(bestIndex);
+    medoids.push(bestIndex);
+  }
+  let assignments = new Array<number>(n).fill(0);
+  for (let iteration = 0; iteration < 30; iteration += 1) {
+    const next = new Array<number>(n).fill(0);
+    for (let index = 0; index < n; index += 1) {
+      let best = 0;
+      let bestScore = -Infinity;
+      for (let position = 0; position < medoids.length; position += 1) {
+        const score = similarity[index][medoids[position]];
+        if (score > bestScore + 1e-12) {
+          bestScore = score;
+          best = position;
+        }
+      }
+      next[index] = best;
+    }
+    const nextMedoids = medoids.map((currentMedoid, position) => {
+      let bestMember = currentMedoid;
+      let bestScore = -Infinity;
+      for (let index = 0; index < n; index += 1) {
+        if (next[index] !== position) continue;
+        let score = 0;
+        for (let other = 0; other < n; other += 1) {
+          if (other !== index && next[other] === position) score += similarity[index][other];
+        }
+        if (score > bestScore + 1e-12) {
+          bestScore = score;
+          bestMember = index;
+        }
+      }
+      return bestMember;
+    });
+    const stable = next.every((value, index) => value === assignments[index]) &&
+      nextMedoids.every((value, index) => value === medoids[index]);
+    assignments = next;
+    for (let index = 0; index < medoids.length; index += 1) medoids[index] = nextMedoids[index];
+    if (stable) break;
+  }
+  const rawGroups = new Map<number, number[]>();
+  assignments.forEach((position, index) => {
+    const list = rawGroups.get(position) || [];
+    list.push(index);
+    rawGroups.set(position, list);
+  });
+  const groups = [...rawGroups.values()]
+    .filter((members) => members.length > 0)
+    .sort((a, b) => b.length - a.length || a[0] - b[0]);
+  const remap = new Map<number, number>();
+  assignments.forEach((position, index) => {
+    groups.forEach((members, groupIndex) => {
+      if (members.includes(index)) remap.set(position, groupIndex);
+    });
+  });
+  return { assignments: assignments.map((position) => remap.get(position) ?? 0), groups };
 }
 
 type ClusterState = {
@@ -576,13 +743,21 @@ function layoutDocs(docs: Doc[], assignments: number[], groups: number[][], edge
 }
 
 export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
-  const sorted = [...records].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-  const docs = buildDocs(sorted);
+  const model = prepareModel(records);
+  const docs = model.docs;
   const n = docs.length;
   if (!n) {
     return {
-      method: METHOD,
-      stats: { briefs: 0, edges: 0, clusters: 0, isolated: 0 },
+      method: METHOD_LEXICAL,
+      stats: {
+        briefs: 0,
+        edges: 0,
+        clusters: 0,
+        isolated: 0,
+        embeddings_ready: false,
+        embeddings_vectors: 0,
+        embeddings_total: 0,
+      },
       nodes: [],
       edges: [],
       clusters: [],
@@ -590,7 +765,20 @@ export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
     };
   }
 
-  const { assignments, centers, groups } = clusterDocs(docs);
+  let assignments: number[];
+  let groups: number[][];
+  let centers: Array<Map<string, number>>;
+  if (model.semanticReady) {
+    const clustered = clusterDocsBySimilarity(docs, model.similarity);
+    assignments = clustered.assignments;
+    groups = clustered.groups;
+    centers = clusterCenters(docs, groups);
+  } else {
+    const clustered = clusterDocs(docs);
+    assignments = clustered.assignments;
+    groups = clustered.groups;
+    centers = clustered.centers;
+  }
   const infos = clusterInfo(docs, groups, centers);
   const clusters: MapCluster[] = groups.map((members, index) => ({
     id: index,
@@ -599,13 +787,7 @@ export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
     keywords: infos[index]?.keywords || [],
   }));
 
-  const similarities = new Map<string, number>();
-  for (let i = 0; i < n; i += 1) {
-    for (let j = i + 1; j < n; j += 1) {
-      similarities.set(`${i}|${j}`, cosineMaps(docs[i].weights, docs[j].weights));
-    }
-  }
-  const pairSim = (i: number, j: number): number => similarities.get(i < j ? `${i}|${j}` : `${j}|${i}`) || 0;
+  const pairSim = (i: number, j: number): number => model.similarity[i][j] || 0;
 
   const edgeMap = new Map<string, MapEdge>();
   for (let i = 0; i < n; i += 1) {
@@ -752,12 +934,15 @@ export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
   }
 
   return {
-    method: METHOD,
+    method: model.semanticReady ? METHOD_HYBRID : METHOD_LEXICAL,
     stats: {
       briefs: nodes.length,
       edges: edges.length,
       clusters: clusters.length,
       isolated: nodes.filter((node) => node.degree === 0).length,
+      embeddings_ready: model.semanticReady,
+      embeddings_vectors: model.embeddingsVectors,
+      embeddings_total: model.embeddingsTotal,
     },
     nodes,
     edges,
@@ -767,8 +952,9 @@ export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
 }
 
 export function findLibraryPath(records: BriefRecord[], from: string, to: string): LibraryPath {
-  const sorted = [...records].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-  const docs = buildDocs(sorted);
+  const model = prepareModel(records);
+  const docs = model.docs;
+  const similarityMatrix = model.similarity;
   const indexById = new Map(docs.map((doc, index) => [doc.id, index]));
   if (!indexById.has(from) || !indexById.has(to)) {
     return {
@@ -805,7 +991,7 @@ export function findLibraryPath(records: BriefRecord[], from: string, to: string
     visited.add(current);
     for (let next = 0; next < n; next += 1) {
       if (next === current || visited.has(next)) continue;
-      const similarity = cosineMaps(docs[current].weights, docs[next].weights);
+      const similarity = similarityMatrix[current][next];
       if (similarity <= 0) continue;
       // Сильные связи резко дешевле слабых: маршрут выбирает цепочку
       // осмысленных общих тем, а не случайное слабое ребро.
@@ -826,7 +1012,7 @@ export function findLibraryPath(records: BriefRecord[], from: string, to: string
       nodes: [],
       edges: [],
       steps: 0,
-      message: "Общих тем между конспектами не нашлось — попробуйте другую пару.",
+      message: "Связи между конспектами не нашлось — попробуйте другую пару.",
     };
   }
   const pathIndexes: number[] = [target];
@@ -840,7 +1026,7 @@ export function findLibraryPath(records: BriefRecord[], from: string, to: string
         nodes: [],
         edges: [],
         steps: 0,
-        message: "Общих тем между конспектами не нашлось — попробуйте другую пару.",
+        message: "Связи между конспектами не нашлось — попробуйте другую пару.",
       };
     }
     pathIndexes.push(previous);
@@ -851,7 +1037,7 @@ export function findLibraryPath(records: BriefRecord[], from: string, to: string
   for (let index = 0; index < pathIndexes.length - 1; index += 1) {
     const a = pathIndexes[index];
     const b = pathIndexes[index + 1];
-    const similarity = cosineMaps(docs[a].weights, docs[b].weights);
+    const similarity = similarityMatrix[a][b];
     pathEdges.push({
       from: docs[a].id,
       to: docs[b].id,
