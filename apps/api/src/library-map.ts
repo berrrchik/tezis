@@ -94,6 +94,10 @@ const STOPWORDS = new Set([
   "работает", "отвечает", "позволяет", "помогает", "занимает", "считается",
   "кажется", "является", "нужны", "нужен", "нужна", "начинаются", "получить",
   "конспект", "конспекты", "конспекта", "конспектов", "конспектам", "конспектах", "конспектом",
+  "сервис", "сервиса", "сервису", "сервисом", "сервисе", "сервисы", "сервисов", "сервисах",
+  "тезис", "тезиса", "тезису", "тезисом", "тезисе", "тезисы", "тезисов", "тезисах",
+  "отправляет", "отправляют", "работает", "работают", "получают", "получает",
+  "выбирает", "выбирают", "отвечает", "отвечают", "проверяет", "проверяют",
   "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
   "will", "can", "not", "but", "have", "has", "had", "been", "into", "about",
   "your", "you", "our", "their", "its", "they", "them", "then", "than", "when",
@@ -397,7 +401,7 @@ function clusterInfo(docs: Doc[], groups: number[][], centers: Map<string, numbe
   const usedLabels = new Set<string>();
   return groups.map((members, index) => {
     const surfaceCounts = new Map<string, Map<string, number>>();
-    const titleScores = new Map<string, number>();
+    const titleStats = new Map<string, { count: number; weight: number }>();
     const titleSurfaces = new Map<string, string>();
     for (const docIndex of members) {
       const doc = docs[docIndex];
@@ -411,7 +415,10 @@ function clusterInfo(docs: Doc[], groups: number[][], centers: Map<string, numbe
         surfaces.set(value, (surfaces.get(value) || 0) + 1);
       }
       for (const stem of doc.titleStems) {
-        titleScores.set(stem, (titleScores.get(stem) || 0) + (doc.weights.get(stem) || 0) + 0.15);
+        const current = titleStats.get(stem) || { count: 0, weight: 0 };
+        current.count += 1;
+        current.weight += doc.weights.get(stem) || 0;
+        titleStats.set(stem, current);
         if (!titleSurfaces.has(stem)) titleSurfaces.set(stem, doc.titleSurface.get(stem) || doc.surface.get(stem) || stem);
       }
     }
@@ -423,10 +430,22 @@ function clusterInfo(docs: Doc[], groups: number[][], centers: Map<string, numbe
       return { stem, score: avg - base + 0.0001 * docCount };
     }).sort((a, b) => b.score - a.score || a.stem.localeCompare(b.stem));
     const keywords: string[] = [];
-    for (const [stem] of [...titleScores.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
-      const value = titleSurfaces.get(stem) || stem;
-      if (!keywords.includes(value)) keywords.push(value);
-      if (keywords.length >= 2) break;
+    if (members.length === 1) {
+      for (const value of docs[members[0]].keywords) {
+        if (!keywords.includes(value)) keywords.push(value);
+        if (keywords.length >= 2) break;
+      }
+    } else {
+      const titleOrder = [...titleStats.entries()].sort((a, b) =>
+        b[1].count - a[1].count ||
+        b[1].weight - a[1].weight ||
+        a[0].localeCompare(b[0]),
+      );
+      for (const [stem] of titleOrder) {
+        const value = titleSurfaces.get(stem) || stem;
+        if (!keywords.includes(value)) keywords.push(value);
+        if (keywords.length >= 2) break;
+      }
     }
     for (const { stem } of scores) {
       if (keywords.length >= 2) break;
@@ -684,11 +703,15 @@ export function buildLibraryMap(records: BriefRecord[]): LibraryMap {
     usedInsightNodes.add(first.node.id);
   }
   if (edges.length) {
-    const strongest = edges[0];
-    const fromNode = nodeById.get(strongest.from);
-    const toNode = nodeById.get(strongest.to);
+    const pairEdge = edges.find((edge) => {
+      const a = nodeById.get(edge.from);
+      const b = nodeById.get(edge.to);
+      return Boolean(a && b && a.title.trim().toLowerCase() !== b.title.trim().toLowerCase());
+    }) || edges[0];
+    const fromNode = nodeById.get(pairEdge.from);
+    const toNode = nodeById.get(pairEdge.to);
     if (fromNode && toNode) {
-      const pct = Math.round(strongest.similarity * 100);
+      const pct = Math.round(pairEdge.similarity * 100);
       insights.push({
         kind: "pair",
         text: `Сильная связь: «${fromNode.title}» ↔ «${toNode.title}» — ${pct}%`,

@@ -848,7 +848,7 @@ function estimateMapLabelBox(title: string): { w: number; h: number } {
   maxLine = Math.max(maxLine, current);
   const natural = words.reduce((sum, word, index) => sum + word.length * charWidth + (index > 0 ? charWidth : 0), 0);
   const width = natural > maxWidth ? maxWidth : Math.min(maxWidth, Math.max(24, natural + 4));
-  return { w: width, h: lines * 13.4 + 2 };
+  return { w: width, h: Math.min(2, lines) * 13.4 + 2 };
 }
 
 function mapBoxOverlap(a: MapBox, b: MapBox): number {
@@ -1017,11 +1017,12 @@ function renderMapPanel(): void {
   relatedTitle.textContent = "Связанные конспекты";
   const related = document.createElement("div");
   related.className = "map-related";
-  const links = mapState.map.edges
+  const allLinks = mapState.map.edges
     .filter((edge) => edge.from === node.id || edge.to === node.id)
     .map((edge) => ({ edge, other: nodes.get(edge.from === node.id ? edge.to : edge.from) }))
     .filter((item): item is { edge: LibraryMapEdge; other: LibraryMapNode } => Boolean(item.other))
     .sort((a, b) => b.edge.similarity - a.edge.similarity || a.other.title.localeCompare(b.other.title));
+  const links = allLinks.slice(0, 3);
   if (!links.length) {
     const none = document.createElement("p");
     none.className = "hint";
@@ -1057,6 +1058,12 @@ function renderMapPanel(): void {
       renderMap();
     });
     related.append(item);
+  }
+  if (allLinks.length > links.length) {
+    const more = document.createElement("p");
+    more.className = "hint map-related-more";
+    more.textContent = `и ещё ${allLinks.length - links.length} ${pluralMap(allLinks.length - links.length, "связанный конспект", "связанных конспекта", "связанных конспектов")}`;
+    related.append(more);
   }
 
   const actions = document.createElement("div");
