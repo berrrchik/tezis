@@ -36,8 +36,6 @@ async function startServer(port: number, library?: unknown) {
       PROMETHEUS_URL: "",
       OPS_REPORT_INTERVAL_MS: "3600000",
       OPS_ALERT_POLL_MS: "3600000",
-      TELEGRAM_BOT_TOKEN: "",
-      TELEGRAM_CHAT_ID: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

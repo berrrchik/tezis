@@ -1,5 +1,4 @@
 import { LIMITS, type BriefResponse } from "@tezis/contracts";
-import examples from "./examples.json";
 
 const $ = <T extends HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -10,13 +9,20 @@ const run = $<HTMLButtonElement>("run");
 const status = $<HTMLSpanElement>("status");
 const error = $<HTMLParagraphElement>("error");
 const result = $<HTMLElement>("result");
+const resultPlaceholder = $<HTMLDivElement>("result-placeholder");
+const resultBridge = $<HTMLDivElement>("result-bridge");
+const resultRelated = $<HTMLSpanElement>("result-related");
+const resultOpenMap = $<HTMLButtonElement>("result-open-map");
+const resultAsk = $<HTMLButtonElement>("result-ask");
 const title = $<HTMLHeadingElement>("title");
 const summary = $<HTMLParagraphElement>("summary");
 const bullets = $<HTMLUListElement>("bullets");
 const actions = $<HTMLOListElement>("actions");
 const model = $<HTMLSpanElement>("model");
 const cached = $<HTMLSpanElement>("cached");
-const health = $<HTMLSpanElement>("health");
+let lastBriefId: string | null = null;
+let lastBriefTitle = "";
+let lastBriefSummary = "";
 
 const SAMPLES: Record<string, string> = {
   local:
@@ -45,7 +51,21 @@ function clearError(): void {
   error.textContent = "";
 }
 
-function render(data: BriefResponse): void {
+async function briefLibraryId(textValue: string): Promise<string | null> {
+  try {
+    const bytes = new TextEncoder().encode(textValue);
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `br_${hex.slice(0, 8)}`;
+  } catch {
+    return null;
+  }
+}
+
+function render(data: BriefResponse, libraryId: string | null): void {
+  lastBriefId = libraryId;
+  lastBriefTitle = data.title;
+  lastBriefSummary = data.summary;
   title.textContent = data.title;
   summary.textContent = data.summary;
   bullets.replaceChildren(
@@ -64,18 +84,27 @@ function render(data: BriefResponse): void {
   );
   model.textContent = data.model;
   cached.textContent = data.cached ? "из кэша" : "новый запрос";
+  resultPlaceholder.hidden = true;
   result.hidden = false;
-  result.scrollIntoView({ behavior: "smooth", block: "start" });
+  resultBridge.hidden = false;
+  updateResultBridge();
+  result.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 async function submit(): Promise<void> {
   const value = text.value.trim();
   clearError();
-  result.hidden = true;
   if (value.length < LIMITS.minChars) {
     showError(`Нужно минимум ${LIMITS.minChars} символов.`);
     return;
   }
+  result.hidden = true;
+  resultBridge.hidden = true;
+  resultPlaceholder.hidden = false;
+  resultRelated.textContent = "";
+  lastBriefId = null;
+  lastBriefTitle = "";
+  lastBriefSummary = "";
   run.disabled = true;
   status.classList.add("loading");
   status.textContent = "Модель читает текст…";
@@ -88,7 +117,7 @@ async function submit(): Promise<void> {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    render(data as BriefResponse);
+    render(data as BriefResponse, await briefLibraryId(value));
     void loadMap(true);
     status.classList.remove("loading");
     status.textContent = `Готово за ${((Date.now() - started) / 1000).toFixed(1)} с`;
@@ -99,71 +128,6 @@ async function submit(): Promise<void> {
   } finally {
     run.disabled = false;
   }
-}
-
-function renderExamples(): void {
-  const box = document.getElementById("examples-list");
-  if (!box) return;
-  box.replaceChildren(
-    ...examples.map((item, index) => {
-      const { response } = item;
-      const block = document.createElement("div");
-      block.className = "answer";
-
-      const head = document.createElement("div");
-      head.className = "example-head";
-      const label = document.createElement("b");
-      label.textContent = `Пример ${index + 1} · ${item.label}`;
-      const meta = document.createElement("span");
-      meta.className = "meta";
-      meta.textContent = `${item.input.length} символов · ${response.model} · реальный прогон`;
-      head.append(label, meta);
-
-      const input = document.createElement("p");
-      input.className = "example-input";
-      input.textContent = `«${item.input.slice(0, 150)}…»`;
-
-      const title = document.createElement("p");
-      title.className = "example-title";
-      title.textContent = response.title;
-
-      const summary = document.createElement("p");
-      summary.textContent = `Резюме: ${response.summary}`;
-
-      const bullets = document.createElement("p");
-      bullets.textContent = `Тезисы: ${response.bullets.map((line, i) => `${i + 1}) ${line}`).join(" ")}`;
-
-      const actions = document.createElement("p");
-      actions.textContent = `Действия: ${response.actions.map((line, i) => `${i + 1}) ${line}`).join(" ")}`;
-
-      const fill = document.createElement("button");
-      fill.type = "button";
-      fill.className = "btn-sm";
-      fill.textContent = "Открыть в форме";
-      fill.addEventListener("click", () => {
-        text.value = item.input;
-        updateCounter();
-        text.scrollIntoView({ behavior: "smooth", block: "center" });
-        text.focus();
-      });
-
-      block.append(head, input, title, summary, bullets, actions, fill);
-      return block;
-    }),
-  );
-}
-
-function checkHealth(): void {
-  fetch("/api/health")
-    .then((response) => response.json())
-    .then((data) => {
-      health.textContent = data.mock
-        ? "Сервер: mock-режим"
-        : `Сервер: ${data.model}`;
-    })
-    .catch(() => {
-      health.textContent = "Сервер недоступен";
-    });
 }
 
 run.addEventListener("click", submit);
@@ -180,8 +144,6 @@ text.addEventListener("keydown", (event) => {
 });
 
 updateCounter();
-renderExamples();
-checkHealth();
 
 // --- AI-помощник: инструменты, RAG, подтверждение изменений ---
 type ToolCallLog = { name: string; args?: unknown; ok?: boolean; error?: string; preview?: string };
@@ -242,7 +204,19 @@ function addAssistantMessage(role: "user" | "bot", reply: AssistantReply): HTMLE
   if (sources.length) {
     const box = document.createElement("div");
     box.className = "message-sources";
-    box.textContent = `Источники: ${sources.map((s) => `${s.id} «${s.title}»`).join("; ")}`;
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = "Источники:";
+    box.append(label);
+    for (const source of sources) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "source-chip";
+      chip.textContent = source.title;
+      chip.title = `${source.id} · ${source.title}`;
+      chip.addEventListener("click", () => focusMapNode(source.id));
+      box.append(chip);
+    }
     message.append(box);
   }
 
@@ -425,6 +399,19 @@ const mapPanel = $<HTMLElement>("map-panel");
 const mapMethod = $<HTMLSpanElement>("map-method");
 const mapUpdated = $<HTMLSpanElement>("map-updated");
 
+const tabList = $<HTMLButtonElement>("tab-list");
+const tabMap = $<HTMLButtonElement>("tab-map");
+const viewList = $<HTMLDivElement>("view-list");
+const viewMap = $<HTMLDivElement>("view-map");
+const listLoading = $<HTMLDivElement>("list-loading");
+const listErrorBox = $<HTMLDivElement>("list-error-box");
+const listError = $<HTMLParagraphElement>("list-error");
+const listRetry = $<HTMLButtonElement>("list-retry");
+const listEmpty = $<HTMLParagraphElement>("list-empty");
+const listContent = $<HTMLDivElement>("list-content");
+const briefList = $<HTMLDivElement>("brief-list");
+const libraryListStatus = $<HTMLParagraphElement>("library-list-status");
+
 type MapPhase = "loading" | "ready" | "empty" | "error";
 const mapState: {
   phase: MapPhase;
@@ -496,6 +483,129 @@ function resetMapPath(): void {
   mapState.pathNotFound = null;
   mapState.pathError = null;
   mapState.pathSeq += 1;
+}
+
+function formatBriefDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return "сегодня";
+  const options: Intl.DateTimeFormatOptions = date.getFullYear() === now.getFullYear()
+    ? { day: "numeric", month: "long" }
+    : { day: "numeric", month: "long", year: "numeric" };
+  return new Intl.DateTimeFormat("ru-RU", options).format(date);
+}
+
+function resolveBriefId(): string | null {
+  if (lastBriefId) return lastBriefId;
+  if (mapState.phase !== "ready" || !mapState.map) return null;
+  const node = mapState.map.nodes.find((item) =>
+    item.title === lastBriefTitle && item.summary === lastBriefSummary);
+  if (node) {
+    lastBriefId = node.id;
+    return node.id;
+  }
+  return null;
+}
+
+function updateResultBridge(): void {
+  if (!lastBriefTitle) return;
+  if (mapState.phase === "error") {
+    resultRelated.textContent = "карта сейчас недоступна";
+    return;
+  }
+  const id = resolveBriefId();
+  if (!id) {
+    resultRelated.textContent = "обновляю карту…";
+    return;
+  }
+  const count = mapState.map?.edges.filter((edge) => edge.from === id || edge.to === id).length || 0;
+  resultRelated.textContent = count
+    ? `связано с ${count} ${count === 1 ? "конспектом" : "конспектами"}`
+    : "пока без связей с другими конспектами";
+}
+
+function renderLibraryList(): void {
+  const phase = mapState.phase;
+  listLoading.hidden = phase !== "loading";
+  listErrorBox.hidden = phase !== "error";
+  listEmpty.hidden = true;
+  listContent.hidden = phase !== "ready";
+  if (phase === "error") {
+    listError.textContent = `Не удалось загрузить библиотеку: ${mapState.errorMessage || "сервис недоступен."}`;
+    return;
+  }
+  if (phase === "empty") {
+    listEmpty.hidden = false;
+    listEmpty.textContent = "Библиотека пуста — сделайте первый конспект, и он появится здесь.";
+    return;
+  }
+  if (phase !== "ready" || !mapState.map) return;
+  const query = mapState.query.trim();
+  const clusterLabels = new Map(mapState.map.clusters.map((cluster) => [cluster.id, cluster.label]));
+  const nodes = [...mapState.map.nodes]
+    .sort((a, b) =>
+      Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at) ||
+      a.title.localeCompare(b.title))
+    .filter((node) => !query || mapNodeMatches(node, query));
+  briefList.replaceChildren();
+  if (!nodes.length) {
+    listContent.hidden = true;
+    listEmpty.hidden = false;
+    listEmpty.textContent = `По запросу «${query}» ничего не нашлось. Попробуйте другой запрос или очистите поиск.`;
+    return;
+  }
+  for (const node of nodes) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "brief-item" + (node.id === mapState.selectedId ? " is-selected" : "");
+    const meta = document.createElement("span");
+    meta.className = "brief-meta";
+    meta.textContent = [formatBriefDate(node.updated_at || node.created_at), clusterLabels.get(node.cluster)]
+      .filter(Boolean)
+      .join(" · ");
+    const itemTitle = document.createElement("span");
+    itemTitle.className = "brief-title";
+    itemTitle.textContent = node.title;
+    const itemSummary = document.createElement("span");
+    itemSummary.className = "brief-summary";
+    itemSummary.textContent = node.summary || "Резюме не сохранено.";
+    item.append(meta, itemTitle, itemSummary);
+    item.addEventListener("click", () => {
+      mapState.selectedId = node.id;
+      mapState.cluster = null;
+      mapState.highlight.clear();
+      resetMapPath();
+      setLibraryView("map");
+    });
+    briefList.append(item);
+  }
+  libraryListStatus.textContent = query
+    ? `Поиск «${query}»: найдено ${nodes.length} ${pluralMap(nodes.length, "конспект", "конспекта", "конспектов")}`
+    : `Всего ${nodes.length} ${pluralMap(nodes.length, "конспект", "конспекта", "конспектов")}`;
+}
+
+function setLibraryView(view: "list" | "map"): void {
+  const isList = view === "list";
+  tabList.setAttribute("aria-selected", String(isList));
+  tabMap.setAttribute("aria-selected", String(!isList));
+  tabList.classList.toggle("is-active", isList);
+  tabMap.classList.toggle("is-active", !isList);
+  viewList.hidden = !isList;
+  viewMap.hidden = isList;
+  if (isList) renderLibraryList();
+  else renderMap();
+}
+
+function focusMapNode(id: string): void {
+  if (mapState.phase !== "ready" || !mapState.map?.nodes.some((node) => node.id === id)) return;
+  mapState.selectedId = id;
+  mapState.cluster = null;
+  mapState.highlight.clear();
+  resetMapPath();
+  setLibraryView("map");
+  document.getElementById("library")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  renderMap();
 }
 
 function mapNodeById(id: string): LibraryMapNode | undefined {
@@ -1089,11 +1199,10 @@ function renderMapPanel(): void {
   const ask = document.createElement("button");
   ask.type = "button";
   ask.className = "btn-primary";
-  ask.textContent = "Спросить помощника";
+  ask.textContent = "Спросить библиотеку";
   ask.addEventListener("click", () => {
     assistantInput.value = `Покажи конспект ${node.id}`;
-    const section = document.getElementById("assistant-section");
-    section?.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById("assistant-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
     assistantInput.focus();
   });
   actions.append(route, ask);
@@ -1101,6 +1210,8 @@ function renderMapPanel(): void {
 }
 
 function renderMap(): void {
+  renderLibraryList();
+  updateResultBridge();
   renderMapStates();
   if (mapState.phase !== "ready" || !mapState.map) return;
   renderMapInsights();
@@ -1216,269 +1327,24 @@ document.addEventListener("keydown", (event) => {
   renderMap();
 });
 
+tabList.addEventListener("click", () => setLibraryView("list"));
+tabMap.addEventListener("click", () => setLibraryView("map"));
+listRetry.addEventListener("click", () => void loadMap(false));
+resultOpenMap.addEventListener("click", () => {
+  const id = resolveBriefId();
+  if (id && mapState.map?.nodes.some((node) => node.id === id)) mapState.selectedId = id;
+  mapState.cluster = null;
+  mapState.highlight.clear();
+  resetMapPath();
+  setLibraryView("map");
+  document.getElementById("library")?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+resultAsk.addEventListener("click", () => {
+  const id = resolveBriefId();
+  if (!id && !lastBriefTitle) return;
+  assistantInput.value = id ? `Покажи конспект ${id}` : `Расскажи подробнее о конспекте «${lastBriefTitle}»`;
+  document.getElementById("assistant-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  assistantInput.focus();
+});
+setLibraryView("list");
 void loadMap(false);
-
-
-// --- Наблюдатель: метрики, вопросы агенту и лента сводок ---
-type OpsSummary = {
-  period_minutes: number;
-  requests: number;
-  errors: number;
-  error_rate_percent: number;
-  retries: number;
-  cost_usd: number;
-  tokens: { input_tokens: number; cached_tokens: number; output_tokens: number; total_tokens: number };
-  tool_calls: Record<string, number>;
-  embedding_calls: number;
-  daily: { date: string; cost_usd: number; budget_usd: number; over_budget: boolean };
-  monitoring: {
-    source: string;
-    prometheus_configured: boolean;
-    up: boolean | null;
-    p95_latency_seconds: number;
-  };
-};
-type OpsFeedItem = {
-  id: string;
-  at: string;
-  type: "report" | "alert";
-  title: string;
-  text: string;
-  delivered: { telegram: boolean; webhook: boolean };
-  delivery_error?: string;
-};
-type OpsToolCall = { name: string; args?: unknown; ok?: boolean; error?: string };
-type OpsAskResponse = {
-  status: "answer" | "error";
-  answer: string;
-  tool_calls: OpsToolCall[];
-  usage?: { calls: number; tokens?: unknown; cost_usd: number; retries: number };
-  error?: string;
-};
-
-const opsBadge = $<HTMLSpanElement>("ops-badge");
-const opsError = $<HTMLParagraphElement>("ops-error");
-const opsCost = $<HTMLDivElement>("ops-cost");
-const opsCostNote = $<HTMLDivElement>("ops-cost-note");
-const opsRequests = $<HTMLDivElement>("ops-requests");
-const opsRequestsNote = $<HTMLDivElement>("ops-requests-note");
-const opsP95 = $<HTMLDivElement>("ops-p95");
-const opsP95Note = $<HTMLDivElement>("ops-p95-note");
-const opsTools = $<HTMLDivElement>("ops-tools");
-const opsToolsNote = $<HTMLDivElement>("ops-tools-note");
-const opsQuestion = $<HTMLInputElement>("ops-question");
-const opsAsk = $<HTMLButtonElement>("ops-ask");
-const opsAskStatus = $<HTMLSpanElement>("ops-ask-status");
-const opsChat = $<HTMLElement>("ops-chat");
-const opsFeed = $<HTMLElement>("ops-feed");
-let opsLoaded = false;
-let opsLoading = false;
-
-function opsTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const text = new Intl.DateTimeFormat("ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-  }).format(date);
-  return `${text.replace(",", "")} UTC`;
-}
-
-function renderOpsSummary(summary: OpsSummary): void {
-  const up = summary.monitoring.up;
-  if (up === true) {
-    opsBadge.className = "badge badge--ok";
-    opsBadge.textContent = "мониторинг ok";
-  } else if (up === false) {
-    opsBadge.className = "badge badge--error";
-    opsBadge.textContent = "мониторинг down";
-  } else {
-    opsBadge.className = "badge";
-    opsBadge.textContent = summary.monitoring.prometheus_configured ? "Prometheus: нет данных" : "журнал запросов";
-  }
-  opsCost.textContent = `$${Number(summary.cost_usd || 0).toFixed(6)}`;
-  opsCostNote.textContent = `за сутки $${Number(summary.daily.cost_usd || 0).toFixed(6)} из $${Number(summary.daily.budget_usd || 0).toFixed(2)}`;
-  opsRequests.textContent = String(summary.requests);
-  opsRequestsNote.textContent = `ошибки ${summary.errors} · ${summary.error_rate_percent} % · повторы ${summary.retries}`;
-  opsP95.textContent = `${Number(summary.monitoring.p95_latency_seconds || 0).toFixed(1)} с`;
-  opsP95Note.textContent = `${summary.monitoring.source === "journal+prometheus" ? "Prometheus" : "журнал"} · сервис ${up === false ? "down" : up === true ? "up" : "н/д"}`;
-  const entries = Object.entries(summary.tool_calls || {});
-  const total = entries.reduce((sum, [, count]) => sum + Number(count || 0), 0);
-  opsTools.textContent = String(total);
-  opsToolsNote.textContent = entries.length
-    ? entries.slice(0, 4).map(([name, count]) => `${name} ${count}`).join(" · ")
-    : "пока нет вызовов";
-}
-
-function renderOpsFeed(items: OpsFeedItem[]): void {
-  if (!items.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty-state";
-    empty.textContent = "Сводок ещё нет: первая придёт по расписанию или при алерте.";
-    opsFeed.replaceChildren(empty);
-    return;
-  }
-  opsFeed.replaceChildren(
-    ...items.map((item) => {
-      const article = document.createElement("article");
-      article.className = `ops-feed-item${item.type === "alert" ? " ops-feed-item--alert" : ""}`;
-      const head = document.createElement("div");
-      head.className = "ops-feed-head-row";
-      const title = document.createElement("span");
-      title.className = "ops-feed-title";
-      title.textContent = item.title;
-      const meta = document.createElement("span");
-      meta.className = "ops-feed-meta";
-      const delivered = item.delivered?.telegram ? "Telegram доставлено" : "веб-лента";
-      meta.textContent = `${opsTime(item.at)} · ${delivered}${item.delivery_error ? " · ошибка доставки" : ""}`;
-      head.append(title, meta);
-      const body = document.createElement("pre");
-      body.className = "ops-feed-text";
-      body.textContent = item.text;
-      article.append(head, body);
-      return article;
-    }),
-  );
-}
-
-function addOpsMessage(
-  role: "user" | "bot",
-  messageText: string,
-  metaText?: string,
-  toolCalls?: OpsToolCall[],
-): HTMLElement {
-  const message = document.createElement("div");
-  message.className = `message ${role === "user" ? "message--user" : "message--bot"}`;
-  const head = document.createElement("div");
-  head.className = "message-head";
-  const who = document.createElement("span");
-  who.textContent = role === "user" ? "Вы" : "Наблюдатель";
-  const meta = document.createElement("span");
-  meta.textContent = metaText || (role === "user" ? "вопрос" : "ответ");
-  head.append(who, meta);
-  const body = document.createElement("div");
-  body.className = "message-body";
-  body.textContent = messageText;
-  message.append(head, body);
-  if (toolCalls && toolCalls.length) {
-    const list = document.createElement("ul");
-    list.className = "ops-tool-log";
-    for (const tool of toolCalls) {
-      const item = document.createElement("li");
-      const args = tool.args ? ` ${JSON.stringify(tool.args).slice(0, 100)}` : "";
-      item.textContent = `${tool.ok === false ? "✗" : "✓"} ${tool.name}${args}${tool.error ? ` — ${tool.error}` : ""}`;
-      list.append(item);
-    }
-    message.append(list);
-  }
-  opsChat.append(message);
-  message.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  return message;
-}
-
-async function loadOps(silent = false): Promise<void> {
-  if (opsLoading) return;
-  opsLoading = true;
-  if (!silent) {
-    opsError.hidden = true;
-    opsError.textContent = "";
-    opsBadge.className = "badge";
-    opsBadge.textContent = "загрузка…";
-  }
-  try {
-    const [summaryResponse, feedResponse] = await Promise.all([
-      fetch("/api/ops/summary?minutes=60"),
-      fetch("/api/ops/reports?limit=20"),
-    ]);
-    const summaryData = (await summaryResponse.json().catch(() => ({}))) as Partial<OpsSummary> & { error?: string };
-    if (!summaryResponse.ok) throw new Error(summaryData.error || `HTTP ${summaryResponse.status}`);
-    const feedData = (await feedResponse.json().catch(() => ({}))) as { items?: OpsFeedItem[]; error?: string };
-    if (!feedResponse.ok) throw new Error(feedData.error || `HTTP ${feedResponse.status}`);
-    renderOpsSummary(summaryData as OpsSummary);
-    renderOpsFeed(Array.isArray(feedData.items) ? feedData.items : []);
-    opsLoaded = true;
-    opsError.hidden = true;
-    opsError.textContent = "";
-  } catch (problem) {
-    const message = problem instanceof Error ? problem.message : "Наблюдатель недоступен.";
-    opsError.hidden = false;
-    opsError.textContent = `Не удалось загрузить метрики наблюдателя: ${message}`;
-    opsBadge.className = "badge badge--error";
-    opsBadge.textContent = "ошибка";
-    if (!opsLoaded) {
-      opsCost.textContent = "—";
-      opsRequests.textContent = "—";
-      opsP95.textContent = "—";
-      opsTools.textContent = "—";
-      opsCostNote.textContent = "нет данных";
-      opsRequestsNote.textContent = "нет данных";
-      opsP95Note.textContent = "нет данных";
-      opsToolsNote.textContent = "нет данных";
-    }
-  } finally {
-    opsLoading = false;
-  }
-}
-
-async function askOps(questionText?: string): Promise<void> {
-  const value = (questionText ?? opsQuestion.value).trim();
-  if (!value || opsAsk.disabled) return;
-  if (!questionText) opsQuestion.value = "";
-  opsAsk.disabled = true;
-  opsAskStatus.classList.add("loading");
-  opsAskStatus.textContent = "Наблюдатель запрашивает метрики…";
-  addOpsMessage("user", value);
-  const pending = addOpsMessage("bot", "Запрашиваю метрики…", "загрузка");
-  const started = Date.now();
-  try {
-    const response = await fetch("/api/ops/ask", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: value }),
-    });
-    const data = (await response.json().catch(() => ({}))) as OpsAskResponse;
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    pending.remove();
-    const elapsed = ((Date.now() - started) / 1000).toFixed(1);
-    const calls = data.usage?.calls ?? (data.tool_calls?.length ?? 0) + 1;
-    const cost = Number(data.usage?.cost_usd ?? 0).toFixed(6);
-    addOpsMessage(
-      "bot",
-      data.answer || "Наблюдатель вернул пустой ответ.",
-      `${data.status === "error" ? "ошибка" : "ответ"} · ${elapsed} с · ${calls} вызовов · $${cost}`,
-      data.tool_calls || [],
-    );
-    opsAskStatus.classList.remove("loading");
-    opsAskStatus.textContent = `${elapsed} с`;
-    void loadOps(true);
-  } catch (problem) {
-    pending.remove();
-    const message = problem instanceof Error ? problem.message : "Наблюдатель недоступен.";
-    addOpsMessage("bot", `Не удалось получить ответ: ${message}.`, "ошибка");
-    opsAskStatus.classList.remove("loading");
-    opsAskStatus.textContent = "";
-  } finally {
-    opsAsk.disabled = false;
-  }
-}
-
-opsAsk.addEventListener("click", () => void askOps());
-opsQuestion.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") void askOps();
-});
-document.querySelectorAll<HTMLButtonElement>("[data-ops-sample]").forEach((button) => {
-  button.addEventListener("click", () => {
-    opsQuestion.value = button.dataset.opsSample || "";
-    opsQuestion.focus();
-  });
-});
-void loadOps(false);
-window.setInterval(() => {
-  if (!document.hidden) void loadOps(true);
-}, 15000);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) void loadOps(true);
-});

@@ -10,7 +10,7 @@ export type FeedItem = {
   type: "report" | "alert";
   title: string;
   text: string;
-  delivered: { telegram: boolean; webhook: boolean };
+  delivered: { webhook: boolean };
   delivery_error?: string;
 };
 
@@ -68,28 +68,6 @@ function saveState(): Promise<void> {
   return saveChain;
 }
 
-async function sendTelegram(text: string): Promise<{ ok: boolean; error?: string; skipped?: boolean }> {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return { ok: false, skipped: true, error: "Telegram не настроен" };
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = (await response.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
-    if (response.ok && data?.ok) return { ok: true };
-    return {
-      ok: false,
-      error: `telegram: HTTP ${response.status} ${String(data?.description || "").slice(0, 120)}`,
-    };
-  } catch (error) {
-    return { ok: false, error: `telegram: ${error instanceof Error ? error.message.slice(0, 120) : "ошибка сети"}` };
-  }
-}
-
 async function sendWebhook(payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
   const url = process.env.OPS_WEBHOOK_URL;
   if (!url) return { ok: false };
@@ -109,8 +87,6 @@ async function sendWebhook(payload: Record<string, unknown>): Promise<{ ok: bool
 async function deliver(type: "report" | "alert", title: string, text: string): Promise<FeedItem> {
   await initOpsState();
   const errors: string[] = [];
-  const telegram = await sendTelegram(text);
-  if (!telegram.ok && !telegram.skipped && telegram.error) errors.push(telegram.error);
   const webhook = await sendWebhook({ type, title, text, at: new Date().toISOString() });
   if (!webhook.ok && webhook.error) errors.push(webhook.error);
   const item: FeedItem = {
@@ -119,7 +95,7 @@ async function deliver(type: "report" | "alert", title: string, text: string): P
     type,
     title,
     text,
-    delivered: { telegram: telegram.ok, webhook: webhook.ok },
+    delivered: { webhook: webhook.ok },
   };
   if (errors.length) item.delivery_error = errors.join("; ").slice(0, 240);
   state.items.unshift(item);

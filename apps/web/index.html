@@ -3,236 +3,241 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Тезис — AI-конспект</title>
-  <meta name="description" content="Вставьте текст и получите резюме, три тезиса и три действия." />
+  <meta name="color-scheme" content="light dark" />
+  <title>Тезис — библиотека тезисов и связей</title>
+  <meta name="description" content="Self-hosted библиотека конспектов: резюме, три тезиса и три действия из вашего текста, ответы по библиотеке и карта связей." />
   <link rel="stylesheet" href="/src/design.css" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <main class="page">
-    <p class="hint">AI-конспект текста</p>
-    <h1>Тезис</h1>
-    <p class="lead">Вставьте текст — получите резюме, три тезиса и три действия.
-      Один запрос, один контракт, веб и телефон.</p>
+  <main class="page" id="top">
+    <header class="topbar">
+      <a class="brand" href="#top" aria-label="Тезис — наверх">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Тезис</span>
+      </a>
+      <nav class="topnav" aria-label="Разделы страницы">
+        <a href="#work">Конспект</a>
+        <a href="#library">Библиотека</a>
+        <a href="#assistant-section">Спросить библиотеку</a>
+      </nav>
+      <span class="badge badge--ok">self-hosted</span>
+    </header>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>Текст</h2>
-        <span id="counter" class="hint">0 / 6000</span>
+    <section class="hero" aria-labelledby="hero-title">
+      <p class="hint hero-kicker">Ваши тексты · ваш ключ · ваш сервер</p>
+      <h1 id="hero-title">Понять текст.<br />Сохранить главное.<br />Найти связи.</h1>
+      <p class="lead">Вставьте статью, отчёт или транскрипт — получите резюме, три тезиса и три действия. Тезис сохранит конспект в вашу библиотеку, поможет спросить её и увидеть связи между идеями.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-link" href="#work">Собрать конспект</a>
+        <a class="btn btn-link" href="#assistant-section">Спросить библиотеку</a>
       </div>
-      <div class="field">
-        <label class="field-label" for="text">Что законспектировать</label>
-        <textarea id="text" rows="8" spellcheck="false"
-          placeholder="От 200 до 6000 символов"></textarea>
-      </div>
-      <div class="examples">
-        <span class="hint">Примеры:</span>
-        <button type="button" class="btn-sm" data-sample="local">Локальные LLM</button>
-        <button type="button" class="btn-sm" data-sample="pipeline">Пайплайн и метрики</button>
-        <button type="button" class="btn-sm" data-sample="rag">RAG и цитаты</button>
-      </div>
-      <div class="actions">
-        <button id="run" class="btn-primary" type="button">Сделать конспект</button>
-        <span id="status" class="hint"></span>
-      </div>
-      <p id="error" class="error-note" hidden></p>
-    </section>
-
-    <section class="card result" id="result" hidden>
-      <div class="card-head">
-        <div>
-          <p class="hint">Результат</p>
-          <h2 id="title"></h2>
-        </div>
-        <div class="chips">
-          <span class="chip" id="model"></span>
-          <span class="chip" id="cached"></span>
-        </div>
-      </div>
-      <p id="summary" class="prose"></p>
-      <div class="result-grid">
-        <div>
-          <h3>Тезисы</h3>
-          <ul id="bullets"></ul>
-        </div>
-        <div>
-          <h3>Действия</h3>
-          <ol id="actions"></ol>
-        </div>
+      <div class="chips hero-chips" aria-label="Что внутри">
+        <span class="chip">резюме · 3 тезиса · 3 действия</span>
+        <span class="chip">личная библиотека</span>
+        <span class="chip">ответы со ссылками</span>
+        <span class="chip">карта связей</span>
       </div>
     </section>
 
-    <section class="card map-card" id="knowledge-map" aria-labelledby="map-title">
-      <div class="card-head map-head">
+    <section class="card workspace-card" id="work" aria-labelledby="work-title">
+      <div class="card-head work-head">
         <div>
-          <p class="hint">Библиотека как граф</p>
-          <h2 id="map-title">Карта знаний</h2>
-          <p class="hint map-subtitle">Темы, связи и маршрут между конспектами: видно, что с чем связано и как одна мысль ведёт к другой.</p>
+          <p class="hint">Шаг 1 · текст</p>
+          <h2 id="work-title">Новый конспект</h2>
         </div>
-        <div class="map-head-side">
-          <span class="badge" id="map-badge">загрузка…</span>
-          <button type="button" class="btn-sm" id="map-refresh">Обновить</button>
-        </div>
+        <span class="hint" id="counter">0 / 6000</span>
       </div>
-
-      <div class="map-state" id="map-loading">
-        <span class="loading">Собираю карту знаний…</span>
-      </div>
-
-      <div class="map-error-box" id="map-error-box" hidden>
-        <p class="error-note" id="map-error"></p>
-        <div class="actions">
-          <button type="button" class="btn-sm" id="map-retry">Повторить</button>
-        </div>
-      </div>
-
-      <p class="empty-state" id="map-empty" hidden>Библиотека пуста — сделайте первый конспект, и карта появится.</p>
-
-      <div id="map-content" hidden>
-        <div class="map-insights" id="map-insights" aria-label="Наблюдения по карте"></div>
-
-        <div class="map-toolbar">
-          <div class="map-clusters-wrap">
-            <span class="hint">Темы:</span>
-            <div class="map-clusters" id="map-clusters" role="group" aria-label="Фильтр по темам"></div>
+      <div class="work-grid">
+        <div class="work-input">
+          <div class="field">
+            <label class="field-label" for="text">Что законспектировать</label>
+            <textarea id="text" rows="8" spellcheck="false"
+              placeholder="Вставьте статью, отчёт или транскрипт — от 200 до 6000 символов"></textarea>
           </div>
-          <div class="map-tools">
-            <label class="map-search">
-              <span class="hint">Поиск по карте</span>
-              <input id="map-search" type="search" placeholder="Например: RAG" autocomplete="off" maxlength="100" />
-            </label>
-            <button type="button" class="btn-sm" id="map-path-btn">Связать два конспекта</button>
+          <div class="examples">
+            <span class="hint">Примеры:</span>
+            <button type="button" class="btn-sm" data-sample="local">Локальные LLM</button>
+            <button type="button" class="btn-sm" data-sample="pipeline">Пайплайн</button>
+            <button type="button" class="btn-sm" data-sample="rag">RAG</button>
           </div>
-        </div>
-        <p class="hint map-search-status" id="map-search-status" hidden></p>
-
-        <div class="map-path" id="map-path" hidden></div>
-
-        <div class="map-layout">
-          <div class="map-stage" id="map-stage" aria-label="Граф связей конспектов">
-            <svg class="map-edges" id="map-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
-            <div class="map-nodes" id="map-nodes"></div>
+          <div class="actions">
+            <button id="run" class="btn-primary" type="button">Собрать конспект</button>
+            <span id="status" class="hint"></span>
           </div>
-          <aside class="map-panel" id="map-panel" aria-live="polite"></aside>
+          <p id="error" class="error-note" hidden></p>
         </div>
 
-        <div class="map-foot">
-          <span class="hint" id="map-method">Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная</span>
-          <span class="hint" id="map-updated"></span>
+        <div class="result-preview" id="result-preview" aria-live="polite">
+          <div class="result-placeholder" id="result-placeholder">
+            <span class="result-placeholder-mark" aria-hidden="true">≡</span>
+            <h3>Здесь появится конспект</h3>
+            <p class="hint">Резюме, три тезиса и три действия — и конспект сразу сохранится в вашу библиотеку.</p>
+          </div>
+
+          <section class="result-card" id="result" hidden aria-labelledby="title">
+            <div class="result-head">
+              <div>
+                <p class="hint">Результат</p>
+                <h3 id="title"></h3>
+              </div>
+              <div class="chips result-meta">
+                <span class="chip" id="model"></span>
+                <span class="chip" id="cached"></span>
+              </div>
+            </div>
+            <p id="summary" class="result-summary"></p>
+            <div class="result-columns">
+              <div>
+                <h4>Тезисы</h4>
+                <ul id="bullets"></ul>
+              </div>
+              <div>
+                <h4>Действия</h4>
+                <ol id="actions"></ol>
+              </div>
+            </div>
+            <div class="result-bridge" id="result-bridge" hidden>
+              <span class="bridge-saved"><span class="bridge-dot" aria-hidden="true"></span>Сохранено в вашу библиотеку</span>
+              <span class="hint" id="result-related"></span>
+              <div class="bridge-actions">
+                <button type="button" class="btn-sm" id="result-open-map">Открыть на карте</button>
+                <button type="button" class="btn-sm" id="result-ask">Спросить библиотеку</button>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
     </section>
 
-    <section class="card" id="assistant-section">
-      <div class="card-head">
+    <section class="card library-card" id="library" aria-labelledby="library-title">
+      <div class="card-head library-head">
         <div>
-          <h2>Помощник</h2>
-          <p class="hint">Инструменты библиотеки, RAG и подтверждение изменений</p>
+          <p class="hint">Шаг 2 · ваша библиотека</p>
+          <h2 id="library-title">Библиотека</h2>
+          <p class="hint library-sub">Конспекты сохраняются в вашей библиотеке и на карте связей.</p>
         </div>
-        <span class="badge" id="assistant-badge">готов</span>
+        <div class="library-head-side">
+          <div class="library-controls">
+            <div class="view-tabs" role="tablist" aria-label="Вид библиотеки">
+              <button type="button" role="tab" id="tab-list" aria-selected="true" aria-controls="view-list" class="view-tab is-active">Список</button>
+              <button type="button" role="tab" id="tab-map" aria-selected="false" aria-controls="view-map" class="view-tab">Карта</button>
+            </div>
+            <input id="map-search" class="library-search" type="search" placeholder="Поиск по библиотеке"
+              aria-label="Поиск по библиотеке" autocomplete="off" maxlength="100" />
+          </div>
+          <div class="library-status-row">
+            <span class="badge" id="map-badge">загрузка…</span>
+            <button type="button" class="btn-sm" id="map-refresh">Обновить</button>
+          </div>
+        </div>
       </div>
-      <div class="chat" id="assistant-log">
+
+      <div id="view-list" class="library-view" role="tabpanel" aria-labelledby="tab-list">
+        <div class="map-state" id="list-loading">
+          <span class="loading">Собираю библиотеку…</span>
+        </div>
+        <div class="map-error-box" id="list-error-box" hidden>
+          <p class="error-note" id="list-error"></p>
+          <div class="actions">
+            <button type="button" class="btn-sm" id="list-retry">Повторить</button>
+          </div>
+        </div>
+        <p class="empty-state" id="list-empty" hidden></p>
+        <div id="list-content" hidden>
+          <div class="brief-list" id="brief-list"></div>
+          <p class="hint list-status" id="library-list-status"></p>
+        </div>
+      </div>
+
+      <div id="view-map" class="library-view" role="tabpanel" aria-labelledby="tab-map" hidden>
+        <p class="hint map-caption">Карта связей: темы, близкие конспекты и наблюдения. Нажмите на узел, чтобы открыть конспект.</p>
+
+        <div class="map-state" id="map-loading">
+          <span class="loading">Собираю карту знаний…</span>
+        </div>
+
+        <div class="map-error-box" id="map-error-box" hidden>
+          <p class="error-note" id="map-error"></p>
+          <div class="actions">
+            <button type="button" class="btn-sm" id="map-retry">Повторить</button>
+          </div>
+        </div>
+
+        <p class="empty-state" id="map-empty" hidden>Библиотека пуста — сделайте первый конспект, и карта появится.</p>
+
+        <div id="map-content" hidden>
+          <div class="map-insights" id="map-insights" aria-label="Наблюдения по карте"></div>
+
+          <div class="map-toolbar">
+            <div class="map-clusters-wrap">
+              <span class="hint">Темы:</span>
+              <div class="map-clusters" id="map-clusters" role="group" aria-label="Фильтр по темам"></div>
+            </div>
+            <div class="map-tools">
+              <button type="button" class="btn-sm" id="map-path-btn">Связать два конспекта</button>
+            </div>
+          </div>
+          <p class="hint map-search-status" id="map-search-status" hidden></p>
+
+          <div class="map-path" id="map-path" hidden></div>
+
+          <div class="map-layout">
+            <div class="map-stage" id="map-stage" aria-label="Граф связей конспектов">
+              <svg class="map-edges" id="map-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <div class="map-nodes" id="map-nodes"></div>
+            </div>
+            <aside class="map-panel" id="map-panel" aria-live="polite"></aside>
+          </div>
+
+          <div class="map-foot">
+            <span class="hint" id="map-method">Связи: общие темы текста (TF-IDF + косинус) · раскладка детерминированная</span>
+            <span class="hint" id="map-updated"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card ask-card" id="assistant-section" aria-labelledby="ask-title">
+      <div class="card-head ask-head">
+        <div>
+          <p class="hint">Шаг 3 · вопросы к своим конспектам</p>
+          <h2 id="ask-title">Спросить библиотеку</h2>
+          <p class="hint ask-sub">Помощник отвечает только по вашим конспектам и показывает источники.</p>
+        </div>
+        <span class="badge badge--ok">RAG · цитаты</span>
+      </div>
+      <div class="assistant-samples ask-samples">
+        <span class="hint">Спросите, например:</span>
+        <button type="button" class="btn-sm" data-assistant-sample="Сколько всего конспектов?">Сколько конспектов</button>
+        <button type="button" class="btn-sm" data-assistant-sample="Найди конспект про RAG">Найти про RAG</button>
+        <button type="button" class="btn-sm" data-assistant-sample="Найди конспект про RAG и переименуй его в «Гибридный поиск»">Найти и переименовать</button>
+      </div>
+      <div class="chat ask-chat" id="assistant-log" aria-live="polite">
         <p class="hint" id="assistant-empty">Спросите о сохранённых конспектах или попросите изменить.</p>
       </div>
-      <div class="assistant-samples">
-        <span class="hint">Сценарии:</span>
-        <button type="button" class="btn-sm" data-assistant-sample="Сколько всего конспектов?">Сколько всего</button>
-        <button type="button" class="btn-sm" data-assistant-sample="Покажи конспект missing-123">Ошибка инструмента</button>
-        <button type="button" class="btn-sm" data-assistant-sample="Найди конспект про RAG и переименуй его в «Гибридный поиск»">Найти и переименовать</button>
-        <button type="button" class="btn-sm" data-assistant-sample="Переименуй конспект">Неполный запрос</button>
-      </div>
-      <div class="field">
-        <label class="field-label" for="assistant-input">Сообщение помощнику</label>
+      <div id="assistant-pending" hidden></div>
+      <div class="field ask-field">
+        <label class="field-label" for="assistant-input">Вопрос по вашей библиотеке</label>
         <input id="assistant-input" type="text" maxlength="2000" autocomplete="off"
-          placeholder="Например: найди конспект про RAG" />
+          placeholder="Например: что я знаю про надёжность?" />
       </div>
       <div class="actions">
         <button class="btn-primary" type="button" id="assistant-send">Спросить</button>
         <span class="hint" id="assistant-status"></span>
       </div>
-      <div id="assistant-pending" hidden></div>
     </section>
 
-    <section class="card" id="observer-section">
-      <div class="card-head">
-        <div>
-          <h2>Наблюдатель</h2>
-          <p class="hint">Метрики Prometheus, расход модели, ошибки и сводки</p>
-        </div>
-        <span class="badge" id="ops-badge">загрузка…</span>
+    <footer class="selfhost-foot" id="selfhost">
+      <div>
+        <h2>Тезис — self-hosted</h2>
+        <p class="hint">Ваши тексты, API-ключ и библиотека остаются на вашем сервере. Один инстанс — одна личная библиотека; аккаунты и подписки не нужны.</p>
       </div>
-      <p class="error-note" id="ops-error" hidden></p>
-      <div class="ops-metrics" aria-label="Ключевые метрики">
-        <div class="ops-metric">
-          <div class="ops-metric-label">Расход за час</div>
-          <div class="ops-metric-value" id="ops-cost">…</div>
-          <div class="ops-metric-note" id="ops-cost-note">загрузка метрик…</div>
-        </div>
-        <div class="ops-metric">
-          <div class="ops-metric-label">Запросы за час</div>
-          <div class="ops-metric-value" id="ops-requests">…</div>
-          <div class="ops-metric-note" id="ops-requests-note">загрузка метрик…</div>
-        </div>
-        <div class="ops-metric">
-          <div class="ops-metric-label">p95 ответа модели</div>
-          <div class="ops-metric-value" id="ops-p95">…</div>
-          <div class="ops-metric-note" id="ops-p95-note">загрузка метрик…</div>
-        </div>
-        <div class="ops-metric">
-          <div class="ops-metric-label">Инструменты за час</div>
-          <div class="ops-metric-value" id="ops-tools">…</div>
-          <div class="ops-metric-note" id="ops-tools-note">загрузка метрик…</div>
-        </div>
+      <div class="foot-links">
+        <a href="https://github.com/berrrchik/tezis#быстрый-старт" target="_blank" rel="noopener">README и быстрый старт →</a>
+        <a href="https://github.com/berrrchik/tezis" target="_blank" rel="noopener">GitHub →</a>
+        <a href="https://github.com/berrrchik/tezis#стоимость-и-лимиты" target="_blank" rel="noopener">Лимиты и стоимость →</a>
       </div>
-
-      <div class="ops-ask-head">
-        <h3>Спросить наблюдателя</h3>
-        <span class="hint">Агент сам вызывает API метрик, а не гадает</span>
-      </div>
-      <div class="ops-samples">
-        <span class="hint">Вопросы:</span>
-        <button type="button" class="btn-sm" data-ops-sample="Что происходит с сервисом?">Что происходит</button>
-        <button type="button" class="btn-sm" data-ops-sample="Какие запросы самые дорогие?">Самые дорогие</button>
-        <button type="button" class="btn-sm" data-ops-sample="Какие запросы самые медленные?">Самые медленные</button>
-        <button type="button" class="btn-sm" data-ops-sample="Уложились в бюджет?">Бюджет</button>
-      </div>
-      <div class="field">
-        <label class="field-label" for="ops-question">Вопрос о состоянии сервиса</label>
-        <input id="ops-question" type="text" maxlength="1000" autocomplete="off"
-          placeholder="Например: что происходит с сервисом?" />
-      </div>
-      <div class="actions">
-        <button class="btn-primary" type="button" id="ops-ask">Спросить</button>
-        <span class="hint" id="ops-ask-status"></span>
-      </div>
-      <div class="ops-chat" id="ops-chat"></div>
-
-      <div class="ops-divider"></div>
-
-      <div class="ops-feed-head">
-        <h3>Сводки и алерты</h3>
-        <span class="hint">по расписанию и сразу при алертах</span>
-      </div>
-      <div class="ops-feed" id="ops-feed">
-        <p class="empty-state" id="ops-feed-empty">Сводок ещё нет: первая придёт по расписанию или при алерте.</p>
-      </div>
-      <a class="ops-link" href="/grafana/" target="_blank" rel="noopener">Открыть Grafana-дашборд →</a>
-    </section>
-
-    <section class="card" id="examples-section">
-      <div class="card-head">
-        <div>
-          <h2>Три примера обработки</h2>
-          <p class="hint">Реальные ответы gpt-6-luna: вход, резюме, тезисы и действия</p>
-        </div>
-        <span class="badge badge--ok">3 из 3</span>
-      </div>
-      <div class="answers" id="examples-list"></div>
-    </section>
-
-    <footer class="foot">
-      <span>Один и тот же API используют веб и iOS · лимит демо: 5 платных вызовов в сутки.</span>
-      <span id="health">Проверка сервера…</span>
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>
