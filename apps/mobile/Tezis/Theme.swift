@@ -43,4 +43,7 @@ enum Theme {
     static func danger(_ scheme: ColorScheme) -> Color {
         Color(hex: scheme == .dark ? "ffb2a7" : "982b24")
     }
+    static func positive(_ scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? "9fd6ae" : "2f6b3f")
+    }
 }

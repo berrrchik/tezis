@@ -1,38 +1,48 @@
+import Foundation
 import SwiftUI
+import CryptoKit
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var text = ""
     @State private var result: BriefResponse?
+    @State private var libraryId: String?
     @State private var errorMessage: String?
     @State private var isLoading = false
     @State private var server = "проверка…"
     @State private var elapsed: Double?
-    @State private var showExamples = false
     @State private var showAssistant = false
+    @State private var assistantPrompt = ""
+    @State private var resultScrollToken = 0
 
     private let client = APIClient()
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    editor
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.system(size: 14))
-                            .foregroundStyle(Theme.danger(scheme))
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.raised(scheme))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        header
+                        editor
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.danger(scheme))
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.raised(scheme))
+                        }
+                        if let result {
+                            resultView(result).id("result")
+                        }
                     }
-                    if let result {
-                        resultView(result)
-                    }
+                    .padding(16)
                 }
-                .padding(16)
+                .onChange(of: resultScrollToken) { _, _ in
+                    guard result != nil else { return }
+                    withAnimation { proxy.scrollTo("result", anchor: .top) }
+                }
             }
             .background(Theme.bg(scheme).ignoresSafeArea())
             .navigationTitle("Тезис")
@@ -43,51 +53,61 @@ struct ContentView: View {
             .task {
                 server = await client.health()
                 if ProcessInfo.processInfo.arguments.contains("--assistant") {
+                    assistantPrompt = ""
                     showAssistant = true
-                } else if ProcessInfo.processInfo.arguments.contains("--demo3") {
-                    showExamples = true
                 } else if ProcessInfo.processInfo.arguments.contains("--demo") {
                     text = SampleData.all[1].text
                     await submit()
                 }
             }
-            .sheet(isPresented: $showExamples) { ExamplesView() }
-            .sheet(isPresented: $showAssistant) { AssistantView() }
+            .sheet(isPresented: $showAssistant) { AssistantView(initialInput: assistantPrompt) }
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("AI-конспект")
-                .font(.system(size: 12, weight: .medium))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Ваши тексты · ваш ключ · ваш сервер")
+                .font(.system(size: 11, weight: .semibold))
                 .textCase(.uppercase)
-                .foregroundStyle(Theme.muted(scheme))
-            Text("Тезис")
-                .font(.system(size: 38, weight: .medium))
+                .kerning(0.4)
+                .foregroundStyle(Theme.accent(scheme))
+            Text("Понять текст.\nСохранить главное.\nНайти связи.")
+                .font(.system(size: 32, weight: .semibold))
+                .lineSpacing(2)
                 .foregroundStyle(Theme.text(scheme))
-            Text("Вставьте текст — получите резюме, три тезиса и три действия.")
+            Text("Вставьте статью, отчёт или транскрипт — получите резюме, три тезиса и три действия. Тезис сохранит конспект в вашу библиотеку и поможет спросить её.")
                 .font(.system(size: 16))
                 .foregroundStyle(Theme.secondary(scheme))
-            Text("Сервер: \(server)")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted(scheme))
-            Button {
-                showAssistant = true
-            } label: {
-                Text("Помощник: спросить о конспектах →")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.accent(scheme))
+            HStack(alignment: .firstTextBaseline) {
+                Button {
+                    assistantPrompt = ""
+                    showAssistant = true
+                } label: {
+                    Text("Спросить библиотеку →")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.accent(scheme))
+                }
+                Spacer()
+                Text("Сервер: \(server)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted(scheme))
             }
+            .padding(.top, 2)
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 4)
     }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Текст")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Theme.text(scheme))
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Шаг 1 · текст")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted(scheme))
+                    Text("Новый конспект")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Theme.text(scheme))
+                }
                 Spacer()
                 Text("\(text.trimmingCharacters(in: .whitespacesAndNewlines).count) / 6000")
                     .font(.system(size: 13))
@@ -115,20 +135,16 @@ struct ContentView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border(scheme)))
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Примеры")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.muted(scheme))
-                    Spacer()
-                    Button("Все три →") { showExamples = true }
-                        .font(.system(size: 13))
-                }
+                Text("Примеры")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted(scheme))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(SampleData.all.enumerated()), id: \.offset) { _, item in
                             Button(item.title) {
                                 text = item.text
                                 result = nil
+                                libraryId = nil
                                 errorMessage = nil
                             }
                             .font(.system(size: 14))
@@ -146,7 +162,7 @@ struct ContentView: View {
                     if isLoading {
                         ProgressView().tint(Theme.accentText(scheme))
                     }
-                    Text("Сделать конспект")
+                    Text("Собрать конспект")
                         .font(.system(size: 16, weight: .medium))
                 }
                 .foregroundStyle(Theme.accentText(scheme))
@@ -163,7 +179,7 @@ struct ContentView: View {
 
     private func resultView(_ data: BriefResponse) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Результат")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.muted(scheme))
@@ -206,15 +222,46 @@ struct ContentView: View {
                         .foregroundStyle(Theme.text(scheme))
                 }
             }
+
+            Divider().overlay(Theme.border(scheme))
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Theme.positive(scheme))
+                        .frame(width: 8, height: 8)
+                    Text("Сохранено в вашу библиотеку")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.positive(scheme))
+                }
+                Button {
+                    assistantPrompt = libraryId.map { "Покажи конспект \($0)" } ?? "Покажи конспект «\(data.title)»"
+                    showAssistant = true
+                } label: {
+                    Text("Спросить библиотеку")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.accentText(scheme))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Theme.accent(scheme), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
         .padding(24)
         .background(Theme.surface(scheme), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border(scheme)))
     }
 
+    private func briefLibraryId(for clean: String) -> String {
+        let digest = SHA256.hash(data: Data(clean.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "br_\(hex.prefix(8))"
+    }
+
     private func submit() async {
         errorMessage = nil
         result = nil
+        libraryId = nil
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard clean.count >= 200 else {
             errorMessage = "Нужно минимум 200 символов."
@@ -223,8 +270,11 @@ struct ContentView: View {
         isLoading = true
         let started = Date()
         do {
-            result = try await client.brief(text: clean)
+            let data = try await client.brief(text: clean)
+            libraryId = briefLibraryId(for: clean)
+            result = data
             elapsed = Date().timeIntervalSince(started)
+            resultScrollToken += 1
         } catch {
             errorMessage = error.localizedDescription
         }

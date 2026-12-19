@@ -6,27 +6,38 @@ struct AssistantView: View {
     private let client = APIClient()
 
     @State private var messages: [AssistantMessage] = []
-    @State private var input = ""
+    @State private var input: String
     @State private var pending: AssistantPending?
     @State private var conversationId: String?
     @State private var isLoading = false
     @State private var errorMessage: String?
 
     private let samples: [(String, String)] = [
-        ("Сколько всего", "Сколько всего конспектов?"),
-        ("Ошибка инструмента", "Покажи конспект missing-123"),
-        ("Найти и переименовать", "Найди конспект про RAG и переименуй его в «Гибридный поиск»"),
-        ("Неполный запрос", "Переименуй конспект"),
+        ("Сколько конспектов", "Сколько всего конспектов?"),
+        ("Найти про RAG", "Найди конспект про RAG"),
+        ("Переименовать", "Найди конспект про RAG и переименуй его в «Гибридный поиск»"),
     ]
+
+    init(initialInput: String = "") {
+        _input = State(initialValue: initialInput)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Помощник библиотеки: инструменты, RAG и подтверждение изменений")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.muted(scheme))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Шаг 3 · вопросы к своим конспектам")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.muted(scheme))
+                            Text("Спросить библиотеку")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(Theme.text(scheme))
+                            Text("Помощник отвечает только по вашим конспектам и показывает источники.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted(scheme))
+                        }
 
                         if messages.isEmpty && errorMessage == nil {
                             Text("Спросите о сохранённых конспектах или попросите изменить.")
@@ -67,7 +78,7 @@ struct AssistantView: View {
             .safeAreaInset(edge: .bottom) {
                 composer
             }
-            .navigationTitle("Помощник")
+            .navigationTitle("Тезис")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.surface(scheme), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -126,9 +137,24 @@ struct AssistantView: View {
 
             if let sources = reply.sources, !sources.isEmpty {
                 Divider().overlay(Theme.border(scheme))
-                Text("Источники: " + sources.map { "\($0.briefId) «\($0.title)»" }.joined(separator: "; "))
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted(scheme))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Источники")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted(scheme))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(sources) { source in
+                                Text(source.title)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.secondary(scheme))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.raised(scheme), in: Capsule())
+                                    .overlay(Capsule().stroke(Theme.border(scheme)))
+                            }
+                        }
+                    }
+                }
             }
         }
         .padding(16)
@@ -182,7 +208,7 @@ struct AssistantView: View {
                 }
             }
             HStack(spacing: 8) {
-                TextField("Сообщение помощнику", text: $input)
+                TextField("Вопрос по вашей библиотеке", text: $input)
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.text(scheme))
                     .padding(10)
