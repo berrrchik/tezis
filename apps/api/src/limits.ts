@@ -66,6 +66,25 @@ export type UserReserveResult =
   | { ok: true; remaining: number; limit: number }
   | { ok: false; code: "user_limit"; limit: number; remaining: 0; retry_after: number; reset_at: string };
 
+export async function checkUserRequest(rawIp: string): Promise<UserReserveResult> {
+  await load();
+  const limit = userDailyLimit();
+  const key = userHash(rawIp);
+  const used = Number(state.counts[key] || 0);
+  if (used >= limit) {
+    recordLimitRejection("user_limit");
+    return {
+      ok: false,
+      code: "user_limit",
+      limit,
+      remaining: 0,
+      retry_after: retryAfterSeconds(),
+      reset_at: resetAtUTC(),
+    };
+  }
+  return { ok: true, remaining: Math.max(0, limit - used), limit };
+}
+
 export async function reserveUserRequest(rawIp: string): Promise<UserReserveResult> {
   await load();
   const limit = userDailyLimit();

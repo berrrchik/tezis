@@ -383,3 +383,70 @@ test("401 from model is not retried and user sees clear 502 error", async () => 
     await llm.close();
   }
 });
+
+test("assistant counts one daily request even with several model steps and blocks before model when limit is exhausted", async () => {
+  const llm = await startFakeLlm(19107, (_body, _path, seq) => {
+    if (seq === 1) {
+      return {
+        json: {
+          output: [
+            {
+              type: "function_call",
+              call_id: "call_count_1",
+              name: "count_briefs",
+              arguments: "{}",
+            },
+          ],
+          usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+        },
+      };
+    }
+    return {
+      json: {
+        output_text: "Всего конспектов: 0.",
+        usage: { input_tokens: 120, output_tokens: 10, total_tokens: 130 },
+      },
+    };
+  });
+  const app = await startApp(18107, {
+    MOCK_AI: "0",
+    OPENAI_API_KEY: "test-key",
+    OPENAI_BASE_URL: "http://127.0.0.1:19107/v1",
+    DAILY_PAID_LIMIT: "1",
+    USER_DAILY_LIMIT: "10",
+    CHEAP_MAX_CHARS: "0",
+    OPS_DAILY_BUDGET_USD: "0.5",
+    MODEL_RETRY_DELAY_MS: "1",
+  });
+  try {
+    const first = await post(app.base, "/api/assistant/chat", { message: "Сколько всего конспектов?" });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.status, "answer");
+    assert.match(first.data.answer, /0/);
+    assert.equal(first.data.tool_calls[0].name, "count_briefs");
+    assert.equal(llm.responses().length, 2);
+
+    const health = await fetch(app.base + "/api/health").then((r) => r.json());
+    assert.equal(health.daily_limit, 1);
+    assert.equal(health.used_today, 1);
+    assert.equal(health.remaining_today, 0);
+
+    const cached = await post(app.base, "/api/assistant/chat", { message: "Сколько всего конспектов?" });
+    assert.equal(cached.status, 200);
+    assert.equal(cached.data.cached, true);
+    assert.equal(llm.responses().length, 2);
+
+    const blocked = await post(app.base, "/api/assistant/chat", { message: "Что умеет MCP?" });
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.data.code, "global_limit");
+    assert.match(blocked.data.error, /лимит/i);
+    assert.doesNotMatch(blocked.data.error, /демо/i);
+    assert.equal(blocked.data.limit, 1);
+    assert.ok(blocked.headers.get("retry-after"));
+    assert.ok(blocked.data.reset_at);
+    assert.equal(llm.responses().length, 2);
+  } finally {
+    await app.close();
+    await llm.close();
+  }
+});

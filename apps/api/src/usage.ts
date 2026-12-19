@@ -29,7 +29,7 @@ export async function usageToday(): Promise<Usage> {
   return normalizeUsage(state, todayUTC());
 }
 
-export async function consumePaidCall(limit: number): Promise<boolean> {
+export async function consumePaidRequest(limit: number): Promise<boolean> {
   await load();
   const current = normalizeUsage(state, todayUTC());
   state = current;

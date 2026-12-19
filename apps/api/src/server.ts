@@ -9,7 +9,7 @@ import {
   validateBriefRequest,
   type BriefResponse,
 } from "@tezis/contracts";
-import { usageToday } from "./usage.js";
+import { consumePaidRequest, usageToday } from "./usage.js";
 import { countBriefs, ensureBrief, getAllBriefs, libraryVersion, seedFromCache } from "./library.js";
 import { buildLibraryMap, findLibraryPath } from "./library-map.js";
 import { assistantChat, assistantConfirm } from "./assistant.js";
@@ -25,7 +25,14 @@ import {
   type RequestTracker,
 } from "./metrics.js";
 import { initCache, getCached, setCached, lookupCacheKey, normalizeLookupText } from "./cache.js";
-import { checkServiceBudget, reserveUserRequest, userDailyLimit } from "./limits.js";
+import {
+  checkServiceBudget,
+  checkUserRequest,
+  reserveUserRequest,
+  resetAtUTC,
+  retryAfterSeconds,
+  userDailyLimit,
+} from "./limits.js";
 import { opsAsk } from "./ops/agent.js";
 import { buildSummary } from "./ops/summary.js";
 import { initOpsState, listOpsFeed, startOpsScheduler } from "./ops/service.js";
@@ -200,7 +207,7 @@ async function callModel(text: string, tracker: RequestTracker): Promise<CachedB
       lastError = result;
       const fallbackAllowed =
         tier === "flex" &&
-        !["budget_exhausted", "global_limit", "queue_full", "queue_timeout", "not_configured"].includes(result.errorKind);
+        !["budget_exhausted", "queue_full", "queue_timeout", "not_configured"].includes(result.errorKind);
       if (fallbackAllowed) continue;
       throw new ModelError(result);
     }
@@ -282,7 +289,42 @@ async function preflightPaidRequest(req: IncomingMessage, res: ServerResponse, t
     });
     return false;
   }
-  const user = await reserveUserRequest(clientIp(req));
+  const ip = clientIp(req);
+  const userCheck = await checkUserRequest(ip);
+  if (!userCheck.ok) {
+    const error = `Дневной лимит запросов для пользователя исчерпан: ${userCheck.limit} в сутки. Попробуйте после 00:00 UTC.`;
+    setRetryAfter(res, userCheck.retry_after);
+    await tracker.finish("error", { httpStatus: 429, error });
+    json(res, 429, {
+      error,
+      code: "user_limit",
+      limit: userCheck.limit,
+      remaining: 0,
+      retry_after: userCheck.retry_after,
+      reset_at: userCheck.reset_at,
+    });
+    return false;
+  }
+  if (!MOCK) {
+    const allowed = await consumePaidRequest(DAILY_LIMIT);
+    if (!allowed) {
+      const retryAfter = retryAfterSeconds();
+      const resetAt = resetAtUTC();
+      const error = `Дневной лимит сервиса исчерпан: ${DAILY_LIMIT} платных запросов в сутки. Попробуйте после 00:00 UTC.`;
+      setRetryAfter(res, retryAfter);
+      await tracker.finish("error", { httpStatus: 429, error });
+      json(res, 429, {
+        error,
+        code: "global_limit",
+        limit: DAILY_LIMIT,
+        remaining: 0,
+        retry_after: retryAfter,
+        reset_at: resetAt,
+      });
+      return false;
+    }
+  }
+  const user = await reserveUserRequest(ip);
   if (!user.ok) {
     const error = `Дневной лимит запросов для пользователя исчерпан: ${user.limit} в сутки. Попробуйте после 00:00 UTC.`;
     setRetryAfter(res, user.retry_after);
@@ -302,7 +344,7 @@ async function preflightPaidRequest(req: IncomingMessage, res: ServerResponse, t
 
 function modelErrorResponse(res: ServerResponse, error: ModelError) {
   const status =
-    error.kind === "budget_exhausted" || error.kind === "global_limit"
+    error.kind === "budget_exhausted"
       ? 429
       : error.kind === "timeout"
         ? 504

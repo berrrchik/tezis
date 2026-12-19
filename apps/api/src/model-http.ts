@@ -1,14 +1,14 @@
-// Один POST к OpenAI: лимит бюджета, глобальная квота, очередь, таймаут и
-// один повтор на временные ошибки. Ключ и тело запроса не логируются.
+// Один POST к OpenAI: лимит бюджета, очередь, таймаут и один повтор на
+// временные ошибки. Ключ и тело запроса не логируются.
+// Дневной лимит запросов DAILY_PAID_LIMIT проверяется один раз на запрос
+// верхнего уровня (до цикла инструментов), а не на каждый вызов модели.
 
 import { checkServiceBudget } from "./limits.js";
 import { modelQueue, QueueRejectedError } from "./model-queue.js";
-import { consumePaidCall } from "./usage.js";
 
 export type ModelHttpErrorKind =
   | "not_configured"
   | "budget_exhausted"
-  | "global_limit"
   | "queue_full"
   | "queue_timeout"
   | "timeout"
@@ -47,12 +47,6 @@ export class ModelError extends Error {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function secondsToUtcMidnight(): number {
-  const now = new Date();
-  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-  return Math.max(1, Math.ceil((midnight - now.getTime()) / 1000));
 }
 
 function classifyHttpStatus(status: number): ModelHttpErrorKind {
@@ -126,21 +120,6 @@ export async function postOpenAI(
   }
 
   try {
-    if (path === "/responses") {
-      const limit = Number(process.env.DAILY_PAID_LIMIT || 5);
-      if (!(await consumePaidCall(limit))) {
-        return {
-          ok: false,
-          error: `Дневной лимит демо: ${limit} платных вызовов в сутки. Попробуйте завтра.`,
-          errorKind: "global_limit",
-          durationMs: Date.now() - started,
-          retries: 0,
-          httpStatus: 429,
-          retryAfterSec: secondsToUtcMidnight(),
-        };
-      }
-    }
-
     const maxRetries = Math.max(0, Math.floor(Number(process.env.MODEL_MAX_RETRIES ?? 1)));
     const retryDelayMs = Math.max(0, Number(process.env.MODEL_RETRY_DELAY_MS ?? 250));
     const effectiveTimeoutMs = Math.max(
