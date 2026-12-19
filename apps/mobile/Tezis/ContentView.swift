@@ -13,6 +13,9 @@ struct ContentView: View {
     @State private var elapsed: Double?
     @State private var showAssistant = false
     @State private var assistantPrompt = ""
+    @State private var showLibrary = false
+    @State private var libraryInitialNoteId: String?
+    @State private var libraryStartInMap = false
     @State private var resultScrollToken = 0
 
     private let client = APIClient()
@@ -52,15 +55,36 @@ struct ContentView: View {
             .tint(Theme.accent(scheme))
             .task {
                 server = await client.health()
-                if ProcessInfo.processInfo.arguments.contains("--assistant") {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("--library") {
+                    libraryInitialNoteId = nil
+                    libraryStartInMap = false
+                    showLibrary = true
+                } else if arguments.contains("--library-map") {
+                    libraryInitialNoteId = nil
+                    libraryStartInMap = true
+                    showLibrary = true
+                } else if arguments.contains("--assistant") {
                     assistantPrompt = ""
                     showAssistant = true
-                } else if ProcessInfo.processInfo.arguments.contains("--demo") {
+                } else if arguments.contains("--demo") {
                     text = SampleData.all[1].text
                     await submit()
                 }
             }
             .sheet(isPresented: $showAssistant) { AssistantView(initialInput: assistantPrompt) }
+            .sheet(isPresented: $showLibrary) {
+                LibraryView(
+                    initialNoteId: libraryInitialNoteId,
+                    startInMap: libraryStartInMap
+                ) { prompt in
+                    showLibrary = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        assistantPrompt = prompt
+                        showAssistant = true
+                    }
+                }
+            }
         }
     }
 
@@ -78,7 +102,16 @@ struct ContentView: View {
             Text("Вставьте статью, отчёт или транскрипт — получите резюме, три тезиса и три действия. Тезис сохранит конспект в вашу библиотеку и поможет спросить её.")
                 .font(.system(size: 16))
                 .foregroundStyle(Theme.secondary(scheme))
-            HStack(alignment: .firstTextBaseline) {
+            HStack(spacing: 18) {
+                Button {
+                    libraryInitialNoteId = nil
+                    libraryStartInMap = false
+                    showLibrary = true
+                } label: {
+                    Text("Библиотека →")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.accent(scheme))
+                }
                 Button {
                     assistantPrompt = ""
                     showAssistant = true
@@ -88,11 +121,11 @@ struct ContentView: View {
                         .foregroundStyle(Theme.accent(scheme))
                 }
                 Spacer()
-                Text("Сервер: \(server)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted(scheme))
             }
             .padding(.top, 2)
+            Text("Сервер: \(server)")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted(scheme))
         }
         .padding(.bottom, 4)
     }
@@ -234,16 +267,35 @@ struct ContentView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.positive(scheme))
                 }
-                Button {
-                    assistantPrompt = libraryId.map { "Покажи конспект \($0)" } ?? "Покажи конспект «\(data.title)»"
-                    showAssistant = true
-                } label: {
-                    Text("Спросить библиотеку")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Theme.accentText(scheme))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(Theme.accent(scheme), in: RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 8) {
+                    Button {
+                        libraryInitialNoteId = libraryId
+                        libraryStartInMap = true
+                        showLibrary = true
+                    } label: {
+                        Text("Открыть на карте")
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(Theme.text(scheme))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(Theme.raised(scheme), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border(scheme)))
+                    }
+                    Button {
+                        assistantPrompt = libraryId.map { "Покажи конспект \($0)" } ?? "Покажи конспект «\(data.title)»"
+                        showAssistant = true
+                    } label: {
+                        Text("Спросить библиотеку")
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(Theme.accentText(scheme))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(Theme.accent(scheme), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
             }
         }
