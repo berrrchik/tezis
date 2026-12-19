@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { postOpenAI } from "./model-http.js";
 import { recordEmbeddingCall } from "./metrics.js";
@@ -26,6 +26,17 @@ export type BriefRecord = BriefInput & {
 type Store = { briefs: BriefRecord[] };
 let store: Store = { briefs: [] };
 let ready = false;
+let fileStamp = "";
+let loadChain: Promise<void> = Promise.resolve();
+
+async function currentFileStamp(): Promise<string> {
+  try {
+    const info = await stat(FILE);
+    return `${info.ino}:${info.size}:${info.mtimeMs}`;
+  } catch {
+    return "";
+  }
+}
 
 export async function libraryVersion(): Promise<string> {
   await load();
@@ -66,21 +77,47 @@ async function embed(text: string): Promise<number[]> {
 }
 
 async function load(): Promise<void> {
-  if (ready) return;
-  ready = true;
-  try {
-    await mkdir(DATA_DIR, { recursive: true });
-    store = JSON.parse(await readFile(FILE, "utf8")) as Store;
-    if (!Array.isArray(store.briefs)) store = { briefs: [] };
-  } catch {
-    store = { briefs: [] };
-  }
+  const run = loadChain.then(async () => {
+    const stamp = await currentFileStamp();
+    if (ready && stamp === fileStamp) return;
+    try {
+      await mkdir(DATA_DIR, { recursive: true });
+      const parsed = JSON.parse(await readFile(FILE, "utf8")) as Partial<Store> | null;
+      store = { briefs: Array.isArray(parsed?.briefs) ? parsed.briefs : [] };
+    } catch {
+      store = { briefs: [] };
+    }
+    fileStamp = await currentFileStamp();
+    ready = true;
+  });
+  loadChain = run.catch(() => undefined);
+  await run;
 }
 
 async function persist(): Promise<void> {
   const tmp = `${FILE}.tmp`;
   await writeFile(tmp, JSON.stringify(store, null, 2), "utf8");
   await rename(tmp, FILE);
+  fileStamp = await currentFileStamp();
+}
+
+export async function replaceAllBriefs(briefs: BriefRecord[]): Promise<void> {
+  await load();
+  store = {
+    briefs: briefs.map((record) => ({
+      ...record,
+      bullets: [...record.bullets],
+      actions: [...record.actions],
+      vector: [...(record.vector || [])],
+    })),
+  };
+  await persist();
+}
+
+export async function clearAllBriefs(): Promise<void> {
+  await load();
+  store = { briefs: [] };
+  await persist();
 }
 
 export async function seedFromCache(

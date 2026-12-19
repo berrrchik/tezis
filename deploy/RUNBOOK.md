@@ -77,6 +77,25 @@ IMAGE_TAG=<previous-sha> docker compose up -d
 
 Volume `tezis_data` не удаляется.
 
+## Бэкап и перенос библиотеки
+
+CLI работает с volume `tezis_data` из контейнера, файлы не нужно копировать
+внутрь:
+
+```bash
+cd /srv/tezis
+docker compose exec -T app node apps/api/dist/library-cli.js export - > tezis-library.json
+# импорт с заменой текущей библиотеки (сначала спросит подтверждение, если запустить из терминала)
+docker compose exec -T app node apps/api/dist/library-cli.js import - < tezis-library.json
+# полный сброс (спросит подтверждение; --yes — без вопроса)
+docker compose exec app node apps/api/dist/library-cli.js reset
+```
+
+Перед импортом с заменой и перед сбросом автоматически создаётся бэкап в
+`/data/backups/library-backup-<время>.json` (volume `tezis_data`); сервер
+подхватывает изменения без перезапуска. Подробнее — раздел «Библиотека:
+экспорт, импорт и сброс» в корневом `README.md`.
+
 ## Мониторинг
 
 Сервисы `prometheus` и `grafana` описаны в `compose.yaml` и поднимаются тем же

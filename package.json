@@ -11,6 +11,7 @@
     "build": "npm run build -w @tezis/contracts && npm run build -w @tezis/api && npm run build -w @tezis/web",
     "test": "npm run test -w @tezis/api",
     "generate": "node packages/contracts/scripts/generate.mjs",
+    "library": "node apps/api/dist/library-cli.js",
     "start": "node apps/api/dist/server.js"
   },
   "engines": {

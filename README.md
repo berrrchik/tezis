@@ -20,8 +20,9 @@ Runbook: [`deploy/RUNBOOK.md`](deploy/RUNBOOK.md)
 - **Спросить библиотеку** — помощник с инструментами и RAG, ответы со ссылками
   на источники; изменения требуют подтверждения.
 - **Веб и iOS** — один API и контракт.
-- **Для владельца инстанса** — `/api/health`, метрики Prometheus, Grafana и
-  API наблюдателя (`/api/ops/*`). На главную страницу они не вынесены.
+- **Для владельца инстанса** — `/api/health`, метрики Prometheus, Grafana,
+  API наблюдателя (`/api/ops/*`) и команды экспорта, импорта и сброса
+  библиотеки. На главную страницу они не вынесены.
 
 ```text
 apps/api      Node 24 + TypeScript, /api/brief, /api/assistant/*, /api/ops/*,
@@ -200,6 +201,41 @@ k-medoids по этой матрице, маршрут — Дейкстрой п
 - Карта read-only: не отдаёт векторы, промпты и секреты; библиотека в сервисе
   общая (как у помощника), авторизации нет. Внешние библиотеки графов не
   используются — SVG-рёбра и узлы-кнопки на существующих токенах дизайна.
+
+## Библиотека: экспорт, импорт и сброс
+
+Владелец инстанса может сохранить, перенести или очистить библиотеку без
+ручного редактирования `/data/library.json`. Команды работают с `DATA_DIR`
+(по умолчанию `./data`); запущенный сервер подхватывает изменения файла без
+перезапуска. Перед заменой и сбросом автоматически создаётся бэкап в
+`$DATA_DIR/backups/library-backup-<время>.json` в том же формате, что и экспорт.
+
+Локально (после `npm run build`):
+
+```bash
+DATA_DIR=./data npm run --silent library -- export tezis-library.json
+DATA_DIR=./data npm run --silent library -- import tezis-library.json --yes
+DATA_DIR=./data npm run --silent library -- reset
+```
+
+В Docker (на сервере, без копирования файлов внутрь контейнера):
+
+```bash
+docker compose exec -T app node apps/api/dist/library-cli.js export - > tezis-library.json
+docker compose exec -T app node apps/api/dist/library-cli.js import - --yes < tezis-library.json
+docker compose exec app node apps/api/dist/library-cli.js reset
+```
+
+- `export [файл] [--force]`: JSON `{format:"tezis-library", version:1,
+  exported_at, count, briefs}`; `export -` выводит чистый JSON в stdout;
+  существующий файл перезаписывается только с `--force`.
+- `import <файл|-> [--yes]`: проверяет JSON (id, поля, векторы, дубли id). В
+  пустую библиотеку импортирует сразу; если конспекты уже есть, спрашивает
+  подтверждение в терминале, а без TTY требует `--yes`. Перед заменой делает
+  бэкап; импорт пустого списка дополнительно очищает кэш `/api/brief`.
+- `reset [--yes]`: спрашивает подтверждение (`удалить`), делает бэкап, очищает
+  `library.json` и кэш `/api/brief`, чтобы конспекты не вернулись из кэша после
+  перезапуска. `--yes` пропускает вопрос для автоматизации.
 
 ## Для разработчика: мониторинг и наблюдатель
 
